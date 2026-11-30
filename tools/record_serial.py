@@ -1,79 +1,135 @@
+import argparse
 import csv
-import serial
+import math
 import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
-PORT = "COM4"
-BAUDRATE = 115200
-OUTPUT_FILE = Path(__file__).resolve().parent.parent / "data" / "load_cell_data.csv"
+import serial
 
-OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
 
-print("=" * 50)
-print(" ESP8266 HX711 SERIAL CSV LOGGER")
-print("=" * 50)
-print(f"Port     : {PORT}")
-print(f"Baudrate : {BAUDRATE}")
-print(f"Output   : {OUTPUT_FILE}")
-print()
-print("Tutup Arduino Serial Monitor sebelum menjalankan.")
-print("Ctrl+C untuk menghentikan recording.")
-print()
+DEFAULT_OUTPUT = (
+    Path(__file__).resolve().parent.parent / "data" / "raw_data.csv"
+)
+CSV_FIELDS = ["timestamp", "raw_value", "sample_index", "session_id"]
 
-try:
-    ser = serial.Serial(PORT, BAUDRATE, timeout=1)
-except serial.SerialException as e:
-    print("ERROR: COM port tidak bisa dibuka.")
-    print(e)
-    raise SystemExit(1)
 
-time.sleep(2)
-
-recording = False
-rows_written = 0
-
-with OUTPUT_FILE.open("w", newline="", encoding="utf-8") as csv_file:
-    writer = csv.writer(csv_file)
-    writer.writerow(["timestamp_ms", "weight_g"])
+def parse_raw_value(line):
+    label, separator, value = line.partition("=")
+    if not separator or label.strip() != "RAW":
+        return None
 
     try:
-        while True:
-            raw_line = ser.readline()
-            if not raw_line:
-                continue
+        raw_value = float(value.strip())
+    except ValueError as error:
+        raise ValueError(f"Invalid RAW value: {line}") from error
 
-            line = raw_line.decode("utf-8", errors="ignore").strip()
-            if not line:
-                continue
+    if not math.isfinite(raw_value):
+        raise ValueError(f"Invalid RAW value: {line}")
 
-            if line == "CSV_START":
-                recording = True
-                print("CSV recording started.")
-                continue
+    return raw_value
 
-            if not recording:
-                continue
 
-            parts = line.split(",")
-            if len(parts) != 2:
-                continue
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Record neutral RAW readings from the ESP8266 serial stream."
+    )
+    parser.add_argument("--port", default="COM4", help="Serial port (default: COM4)")
+    parser.add_argument(
+        "--baudrate", type=int, default=115200, help="Serial baud rate"
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=DEFAULT_OUTPUT,
+        help=f"Output CSV path (default: {DEFAULT_OUTPUT})",
+    )
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    output_file = args.output.expanduser().resolve()
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+
+    if output_file.exists() and output_file.stat().st_size:
+        with output_file.open(newline="", encoding="utf-8") as csv_file:
+            existing_fields = next(csv.reader(csv_file), [])
+        if existing_fields != CSV_FIELDS:
+            raise SystemExit(
+                f"ERROR: Existing CSV has an incompatible header: {output_file}"
+            )
+
+    session_id = str(uuid.uuid4())
+    rows_written = 0
+
+    print("=" * 50)
+    print(" ESP8266 HX711 RAW SERIAL LOGGER")
+    print("=" * 50)
+    print(f"Port     : {args.port}")
+    print(f"Baudrate : {args.baudrate}")
+    print(f"Output   : {output_file}")
+    print(f"Session  : {session_id}")
+    print()
+    print("Tutup Arduino Serial Monitor sebelum menjalankan.")
+    print("Ctrl+C untuk menghentikan recording.")
+    print()
+
+    try:
+        ser = serial.Serial(args.port, args.baudrate, timeout=1)
+    except serial.SerialException as error:
+        print("ERROR: Serial port tidak bisa dibuka.")
+        print(error)
+        raise SystemExit(1) from error
+
+    time.sleep(2)
+
+    try:
+        with output_file.open("a", newline="", encoding="utf-8") as csv_file:
+            writer = csv.DictWriter(csv_file, fieldnames=CSV_FIELDS)
+            if output_file.stat().st_size == 0:
+                writer.writeheader()
+                csv_file.flush()
 
             try:
-                timestamp_ms = int(parts[0])
-                weight_g = float(parts[1])
-            except ValueError:
-                continue
+                while True:
+                    raw_line = ser.readline()
+                    if not raw_line:
+                        continue
 
-            writer.writerow([timestamp_ms, f"{weight_g:.2f}"])
-            csv_file.flush()
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    try:
+                        raw_value = parse_raw_value(line)
+                    except ValueError as error:
+                        print(f"WARNING: {error}")
+                        continue
 
-            rows_written += 1
-            print(f"{timestamp_ms:>10} ms | {weight_g:>8.2f} g")
+                    if raw_value is None:
+                        continue
 
-    except KeyboardInterrupt:
-        print("\nRecording stopped.")
+                    rows_written += 1
+                    writer.writerow(
+                        {
+                            "timestamp": datetime.now(timezone.utc).isoformat(
+                                timespec="milliseconds"
+                            ),
+                            "raw_value": f"{raw_value:.1f}",
+                            "sample_index": rows_written,
+                            "session_id": session_id,
+                        }
+                    )
+                    csv_file.flush()
+                    print(f"{rows_written:>6} | RAW = {raw_value:.1f}")
 
-ser.close()
+            except KeyboardInterrupt:
+                print("\nRecording stopped.")
+    finally:
+        ser.close()
 
-print(f"\nRows saved: {rows_written}")
-print(f"CSV file : {OUTPUT_FILE}")
+    print(f"\nRows saved: {rows_written}")
+    print(f"CSV file : {output_file}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,989 +1,426 @@
-// =====================================================
-// ESP8266 + HX711 + LOAD CELL + OLED
-// FLEXIBLE LOAD CALIBRATION (massa referensi via Serial)
-// =====================================================
-//
-// WORKFLOW:
-//  1. Upload firmware, ESP8266 restart.
-//  2. Pastikan load cell KOSONG.
-//  3. ESP8266 melakukan TARE  -> RAW_0.
-//  4. Buka Serial Monitor (115200 baud, line ending
-//     "Newline" atau "Both NL & CR"), masukkan massa
-//     referensi (gram), tekan ENTER.
-//  5. Letakkan massa referensi, tekan ENTER.
-//  6. ESP8266 menghitung  C = (RAW_ref - RAW_0) / m_ref
-//     lalu memverifikasi terhadap massa referensi.
-//  7. Sistem masuk mode pengukuran (output CSV).
-//  8. TUTUP Serial Monitor, jalankan Python logger pada
-//     COM port yang sama.
-//
-// CATATAN:
-//  - Serial INPUT hanya dipakai saat kalibrasi (startup).
-//    Pada mode pengukuran, Serial hanya OUTPUT.
-//  - Massa referensi BUKAN batas pengukuran.
-//  - Calibration factor BERTANDA (tidak pakai abs()).
-// =====================================================
-
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include "HX711.h"
 
 // =====================================================
-// OLED CONFIGURATION
+// PIN ESP8266 (tidak diubah)
 // =====================================================
+#define OLED_SDA D2
+#define OLED_SCL D1
+#define HX711_DOUT D6
+#define HX711_SCK  D5
 
+// =====================================================
+// OLED
+// =====================================================
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
-#define OLED_RESET    -1
+#define OLED_RESET -1
 #define OLED_ADDRESS 0x3C
 
-Adafruit_SSD1306 display(
-  SCREEN_WIDTH,
-  SCREEN_HEIGHT,
-  &Wire,
-  OLED_RESET
-);
-
-// ESP8266 NodeMCU
-#define OLED_SDA D2   // GPIO4
-#define OLED_SCL D1   // GPIO5
-
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+bool oledSiap = false;
 
 // =====================================================
-// HX711 CONFIGURATION
+// HX711 & PARAMETER
 // =====================================================
+HX711 timbangan;
 
-#define HX711_DOUT D6  // GPIO12
-#define HX711_SCK  D5  // GPIO14
+const float MASSA_ACUAN_G = 1000.0f;
+const byte SAMPEL_KALIBRASI = 20;
+const byte SAMPEL_UKUR = 5;
 
-HX711 scale;
+const unsigned long TIMEOUT_AWAL_MS       = 3000UL;
+const unsigned long TIMEOUT_DATA_MS       = 1000UL;
+const unsigned long WAKTU_STABILISASI_MS  = 2000UL;
+const unsigned long WAKTU_TAMPIL_CAL_MS   = 2000UL;
+const unsigned long WAKTU_COBA_ULANG_MS   = 1000UL;
 
-
-// =====================================================
-// CALIBRATION CONFIGURATION
-// =====================================================
-//
-// Massa referensi TIDAK lagi hardcoded.
-// Nilainya dimasukkan pengguna lewat Serial Monitor
-// saat startup (100, 250, 500, 1000, 1500, dst).
-//
-// Massa ini HANYA dipakai untuk mencari calibration
-// factor. Setelah itu beban yang diukur boleh berapa
-// saja selama masih dalam kapasitas load cell.
-// =====================================================
-
-// Jumlah pembacaan saat TARE
-const int TARE_SAMPLES = 50;
-
-// Jumlah pembacaan saat mencari calibration factor
-const int CALIBRATION_SAMPLES = 50;
-
-// Jumlah pembacaan pengukuran normal
-const int READING_SAMPLES = 10;
-
-// Selisih RAW minimum (count) agar kalibrasi dianggap valid.
-// Di bawah ini, beban kemungkinan belum terpasang / wiring bermasalah.
-const long MIN_RAW_DIFF = 100;
-
-// Jeda agar beban referensi stabil setelah ENTER (ms)
-const unsigned long SETTLE_TIME_MS = 2000;
-
-
-// -----------------------------------------------------
-// ZERO THRESHOLD
-// -----------------------------------------------------
-//
-// Hanya nilai sangat kecil di sekitar nol yang
-// dianggap sebagai noise.
-//
-// Contoh:
-// +0.5 g -> 0 g
-// -0.7 g -> 0 g
-//
-// Tetapi:
-// -20 g TIDAK akan diubah menjadi 0.
-// -----------------------------------------------------
-
-const float ZERO_THRESHOLD = 1.0;
-
+// Parameter kalibrasi tetap disimpan untuk tahap berikutnya.
+// Belum digunakan pada mode RAW.
+const float AMBANG_PERUBAHAN_COUNTS = 10000.0f;
+const float BATAS_STABIL_COUNTS     = 1000.0f;
+const float BATAS_SPREAD_COUNTS     = 1500.0f;
+const byte  STABIL_BERTURUT         = 3;
 
 // =====================================================
-// GLOBAL VARIABLE
+// VARIABEL
+// =====================================================
+enum Status {
+  ST_STABILISASI,
+  ST_TARE,
+  ST_TUNGGU_ACUAN,
+  ST_KALIBRASI,
+  ST_KAL_OK,
+  ST_UKUR,
+  ST_ERROR
+};
+
+Status status = ST_STABILISASI;
+unsigned long waktuStatus = 0;
+
+float titikNol = 0.0f;          // C0
+float faktorKalibrasi = 0.0f;   // K
+
+byte hitungStabil = 0;
+float rataSebelumnya = 0.0f;
+
+// =====================================================
+// OLED HELPER
 // =====================================================
 
-float calibrationFactor = 0.0;   // C (count/gram), BERTANDA
-
-long tareOffset = 0;             // RAW_0
-
-float referenceMass = 0.0;       // m_ref (gram), dari Serial
-
-
-// =====================================================
-// OLED DISPLAY FUNCTION
-// =====================================================
-
-void showOLED(
-  const char* title,
-  const char* line1 = "",
-  const char* line2 = ""
-) {
+// Layar umum
+void tampil(const char* baris1, const char* baris2) {
+  if (!oledSiap) return;
 
   display.clearDisplay();
-
-  display.setTextColor(
-    SSD1306_WHITE
-  );
-
-  // -------------------------
-  // TITLE
-  // -------------------------
-
+  display.setTextColor(SSD1306_WHITE);
   display.setTextSize(2);
 
-  display.setCursor(0, 0);
+  display.setCursor(0, 8);
+  display.print(baris1);
 
-  display.println(title);
-
-
-  // -------------------------
-  // LINE 1
-  // -------------------------
-
-  display.setTextSize(1);
-
-  if (strlen(line1) > 0) {
-
-    display.setCursor(0, 30);
-
-    display.println(line1);
-  }
-
-
-  // -------------------------
-  // LINE 2
-  // -------------------------
-
-  if (strlen(line2) > 0) {
-
-    display.setCursor(0, 45);
-
-    display.println(line2);
-  }
-
+  display.setCursor(0, 36);
+  display.print(baris2);
 
   display.display();
 }
 
+// =====================================================
+// OLED RAW
+// =====================================================
+void tampilRAW(float raw) {
+  if (!oledSiap) return;
+
+  char teksRaw[20];
+  dtostrf(raw, 1, 1, teksRaw);
+
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+
+  display.setTextSize(1);
+  display.setCursor(0, 0);
+  display.print(F("HX711 READY"));
+
+  display.setCursor(0, 18);
+  display.print(F("RAW"));
+
+  display.setTextSize(2);
+  display.setCursor(0, 34);
+  display.print(teksRaw);
+
+  display.display();
+}
 
 // =====================================================
-// SERIAL INPUT HELPERS (hanya dipakai saat kalibrasi)
+// BACA RATA-RATA RAW ADC + SEBARAN
 // =====================================================
+bool bacaRataRata(byte jumlahSampel, float &hasil, float &sebaran) {
+  double total = 0.0;
+  long nilaiMin = 0;
+  long nilaiMaks = 0;
 
-// Buang sisa karakter di buffer Serial (mis. '\n' dari CR+LF)
-void flushSerialInput() {
+  for (byte i = 0; i < jumlahSampel; i++) {
 
-  delay(50);
+    if (!timbangan.wait_ready_timeout(TIMEOUT_DATA_MS)) {
+      return false;
+    }
 
-  while (Serial.available()) {
-    Serial.read();
+    long nilai = timbangan.read();
+
+    if (i == 0 || nilai < nilaiMin) {
+      nilaiMin = nilai;
+    }
+
+    if (i == 0 || nilai > nilaiMaks) {
+      nilaiMaks = nilai;
+    }
+
+    total += nilai;
+  }
+
+  hasil = total / jumlahSampel;
+  sebaran = (float)(nilaiMaks - nilaiMin);
+
+  return true;
+}
+
+// =====================================================
+// PINDAH STATE
+// =====================================================
+void pindah(Status baru) {
+  status = baru;
+  waktuStatus = millis();
+
+  switch (baru) {
+
+    case ST_STABILISASI:
+      tampil("HX711", "Loading...");
+      break;
+
+    case ST_TARE:
+      tampil("HX711", "Zeroing...");
+      break;
+
+    case ST_TUNGGU_ACUAN:
+      // State ini tidak lagi digunakan untuk menunggu
+      // massa acuan pada mode sekarang.
+      break;
+
+    case ST_KALIBRASI:
+      tampil("KALIBRASI", "1000 g");
+      break;
+
+    case ST_KAL_OK:
+      tampil("CAL OK", "Lepas 1kg");
+      break;
+
+    case ST_UKUR:
+      tampil("HX711", "READY");
+      Serial.println(F("Mode pembacaan RAW."));
+      break;
+
+    case ST_ERROR:
+      tampil("HX711", "ERROR");
+      break;
   }
 }
 
+// =====================================================
+// ERROR
+// =====================================================
+void masukError() {
+  Serial.println(
+    F("ERROR: HX711 tidak merespons. Periksa DOUT, SCK, VCC, GND.")
+  );
 
-// Baca satu baris (diakhiri '\n' atau '\r'). Blocking.
-// Baris kosong (hanya ENTER) menghasilkan string kosong.
-void readSerialLine(char* buffer, size_t size) {
-
-  size_t index = 0;
-
-  flushSerialInput();
-
-  while (true) {
-
-    while (Serial.available()) {
-
-      char c = Serial.read();
-
-      if (c == '\n' || c == '\r') {
-
-        buffer[index] = '\0';
-
-        flushSerialInput();
-
-        return;
-      }
-
-      if (index < size - 1) {
-
-        buffer[index++] = c;
-      }
-    }
-
-    delay(10);   // yield agar watchdog ESP8266 aman
-  }
+  pindah(ST_ERROR);
 }
-
-
-// Tunggu pengguna menekan ENTER
-void waitForEnter() {
-
-  char dummy[16];
-
-  readSerialLine(dummy, sizeof(dummy));
-}
-
-
-// Minta massa referensi (gram) sampai input valid (> 0)
-float readReferenceMass() {
-
-  char buffer[24];
-
-  while (true) {
-
-    Serial.println("Masukkan massa referensi (gram):");
-    Serial.print("> ");
-
-    readSerialLine(buffer, sizeof(buffer));
-
-    Serial.println(buffer);
-
-    // izinkan koma desimal: 250,5 -> 250.5
-    for (size_t i = 0; buffer[i] != '\0'; i++) {
-      if (buffer[i] == ',') buffer[i] = '.';
-    }
-
-    char* endPtr;
-
-    double value = strtod(buffer, &endPtr);
-
-    bool valid =
-      (endPtr != buffer) &&      // ada angka
-      (*endPtr == '\0') &&       // tidak ada sisa karakter
-      (value > 0.0);             // massa harus positif
-
-    if (valid) {
-
-      return (float)value;
-    }
-
-    Serial.println(
-      "Input tidak valid. Masukkan angka > 0, contoh: 500"
-    );
-    Serial.println();
-  }
-}
-
 
 // =====================================================
 // SETUP
 // =====================================================
-
 void setup() {
 
-  // ===================================================
-  // SERIAL
-  // ===================================================
-
   Serial.begin(115200);
-
-  delay(1000);
-
+  delay(300);
 
   Serial.println();
-  Serial.println("========================================");
-  Serial.println(" ESP8266 + HX711 + LOAD CELL");
-  Serial.println(" FLEXIBLE LOAD CALIBRATION");
-  Serial.println("========================================");
+  Serial.println(F("HX711 LOAD CELL - ESP8266"));
 
+  // OLED
+  Wire.begin(OLED_SDA, OLED_SCL);
+  Wire.setClock(400000);
 
-  // ===================================================
-  // OLED INITIALIZATION
-  // ===================================================
-
-  Wire.begin(
-    OLED_SDA,
-    OLED_SCL
+  oledSiap = display.begin(
+    SSD1306_SWITCHCAPVCC,
+    OLED_ADDRESS
   );
 
-
-  if (!display.begin(
-        SSD1306_SWITCHCAPVCC,
-        OLED_ADDRESS
-      )) {
-
-    Serial.println("OLED : GAGAL");
-
-    while (true) {
-      delay(100);
-    }
+  if (!oledSiap) {
+    Serial.println(F("OLED gagal diinisialisasi (lanjut tanpa OLED)."));
   }
 
+  // HX711
+  timbangan.begin(HX711_DOUT, HX711_SCK);
 
-  Serial.println("OLED : OK");
-
-
-  showOLED(
-    "LOAD CELL",
-    "Initializing..."
-  );
-
-
-  delay(1000);
-
-
-  // ===================================================
-  // HX711 INITIALIZATION
-  // ===================================================
-
-  scale.begin(
-    HX711_DOUT,
-    HX711_SCK
-  );
-
-
-  Serial.println("HX711 : INITIALIZING");
-
-
-  showOLED(
-    "HX711",
-    "Initializing..."
-  );
-
-
-  // ===================================================
-  // WAIT FOR HX711
-  // ===================================================
-
-  unsigned long startTime = millis();
-
-
-  while (!scale.is_ready()) {
-
-    if (millis() - startTime > 5000) {
-
-      Serial.println("HX711 : GAGAL");
-
-
-      showOLED(
-        "HX711",
-        "NOT READY"
-      );
-
-
-      while (true) {
-        delay(100);
-      }
-    }
-
-
-    delay(100);
-  }
-
-
-  Serial.println("HX711 : OK");
-
-
-  // ===================================================
-  // TARE / ZERO CALIBRATION
-  //
-  // RAW_0 = RAW saat tanpa beban
-  // ===================================================
-
-  Serial.println();
-  Serial.println("========================================");
-  Serial.println(" HX711 LOAD CELL CALIBRATION");
-  Serial.println("========================================");
-  Serial.println();
-
-  Serial.println(
-    "Pastikan load cell TANPA BEBAN."
-  );
-
-  Serial.println(
-    "Jangan menyentuh load cell."
-  );
-
-  Serial.println(
-    "Tare dimulai dalam 3 detik..."
-  );
-
-
-  showOLED(
-    "TARE",
-    "Remove all load",
-    "Starting..."
-  );
-
-
-  delay(3000);
-
-
-  Serial.println(
-    "Melakukan tare..."
-  );
-
-
-  scale.tare(
-    TARE_SAMPLES
-  );
-
-
-  tareOffset =
-    scale.get_offset();
-
-
-  Serial.println(
-    "Tare selesai."
-  );
-
-  Serial.println();
-
-  Serial.print(
-    "RAW offset: "
-  );
-
-  Serial.println(
-    tareOffset
-  );
-
-  Serial.println();
-
-
-  // ===================================================
-  // CALIBRATION LOOP
-  //
-  // Mengulang dari input massa jika sinyal RAW terlalu
-  // kecil (beban belum terpasang / wiring bermasalah).
-  // ===================================================
-
-  long rawLoaded = 0;
-  long rawDifference = 0;
-
-  bool calibrationOK = false;
-
-
-  while (!calibrationOK) {
-
-    // -------------------------------------------------
-    // 1. INPUT MASSA REFERENSI
-    // -------------------------------------------------
-
-    showOLED(
-      "REF MASS",
-      "Input in Serial",
-      "Monitor (gram)"
-    );
-
-
-    referenceMass =
-      readReferenceMass();
-
-
-    Serial.println();
-
-    Serial.print(
-      "Massa referensi: "
-    );
-
-    Serial.print(
-      referenceMass,
-      2
-    );
-
-    Serial.println(
-      " g"
-    );
-
-    Serial.println();
-
-
-    // -------------------------------------------------
-    // 2. LETAKKAN MASSA REFERENSI, TUNGGU ENTER
-    // -------------------------------------------------
-
-    Serial.print(
-      "Letakkan massa referensi "
-    );
-
-    Serial.print(
-      referenceMass,
-      2
-    );
-
-    Serial.println(
-      " g pada load cell."
-    );
-
-    Serial.println(
-      "Pastikan posisi stabil."
-    );
-
-    Serial.println();
-
-    Serial.println(
-      "Tekan ENTER untuk melanjutkan."
-    );
-
-
-    char referenceText[24];
-
-    snprintf(
-      referenceText,
-      sizeof(referenceText),
-      "%.1f gram",
-      referenceMass
-    );
-
-
-    showOLED(
-      "CALIBRATE",
-      "Place reference:",
-      referenceText
-    );
-
-
-    waitForEnter();
-
-
-    Serial.println(
-      "Menunggu beban stabil..."
-    );
-
-    delay(SETTLE_TIME_MS);
-
-
-    // -------------------------------------------------
-    // 3. BACA RAW_ref
-    // -------------------------------------------------
-
-    Serial.println(
-      "Membaca load cell..."
-    );
-
-
-    rawLoaded =
-      scale.read_average(
-        CALIBRATION_SAMPLES
-      );
-
-
-    rawDifference =
-      rawLoaded - tareOffset;
-
-
-    Serial.print(
-      "RAW reference: "
-    );
-
-    Serial.println(
-      rawLoaded
-    );
-
-    Serial.print(
-      "RAW difference: "
-    );
-
-    Serial.println(
-      rawDifference
-    );
-
-
-    // -------------------------------------------------
-    // 4. CEK SINYAL
-    // -------------------------------------------------
-
-    if (labs(rawDifference) < MIN_RAW_DIFF) {
-
-      Serial.println();
-      Serial.println(
-        "ERROR: perubahan RAW terlalu kecil."
-      );
-
-      Serial.println(
-        "Pastikan massa terpasang dan periksa wiring."
-      );
-
-      Serial.println(
-        "Mengulang input massa referensi..."
-      );
-
-      Serial.println();
-
-
-      showOLED(
-        "ERROR",
-        "No load signal",
-        "Retrying..."
-      );
-
-
-      delay(2000);
-
-      continue;
-    }
-
-
-    calibrationOK = true;
-  }
-
-
-  // ===================================================
-  // CALCULATE SIGNED CALIBRATION FACTOR
-  //
-  //   C = (RAW_ref - RAW_0) / m_ref
-  //
-  // Jangan menggunakan abs().
-  //
-  // RAW_ref > RAW_0  -> C positif
-  // RAW_ref < RAW_0  -> C negatif
-  //
-  // Keduanya VALID.
-  // ===================================================
-
-  calibrationFactor =
-    (float)rawDifference /
-    referenceMass;
-
-
-  Serial.println();
-
-  Serial.print(
-    "Calibration factor: "
-  );
-
-  Serial.print(
-    calibrationFactor,
-    4
-  );
-
-  Serial.println(
-    " count/g"
-  );
-
-
-  // ===================================================
-  // APPLY CALIBRATION
-  //
-  // Setelah ini:
-  //   get_units() = (RAW - RAW_0) / C
-  // ===================================================
-
-  Serial.println();
-  Serial.println(
-    "Menggunakan calibration factor..."
-  );
-
-
-  scale.set_scale(
-    calibrationFactor
-  );
-
-
-  // ===================================================
-  // VERIFIKASI MASSA REFERENSI
-  // ===================================================
-
-  delay(500);
-
-
-  float testWeight =
-    scale.get_units(
-      READING_SAMPLES
-    );
-
-
-  float calibrationError =
-    testWeight -
-    referenceMass;
-
-
-  float calibrationErrorPercent =
-    (
-      calibrationError /
-      referenceMass
-    ) * 100.0;
-
-
-  Serial.println();
-  Serial.println(
-    "Verifikasi massa referensi:"
-  );
-
-  Serial.print(
-    "Measured: "
-  );
-
-  Serial.print(
-    testWeight,
-    2
-  );
-
-  Serial.println(
-    " g"
-  );
-
-
-  Serial.print(
-    "Reference: "
-  );
-
-  Serial.print(
-    referenceMass,
-    2
-  );
-
-  Serial.println(
-    " g"
-  );
-
-
-  Serial.print(
-    "Error: "
-  );
-
-  Serial.print(
-    calibrationError,
-    2
-  );
-
-  Serial.println(
-    " g"
-  );
-
-
-  Serial.print(
-    "Error: "
-  );
-
-  Serial.print(
-    calibrationErrorPercent,
-    2
-  );
-
-  Serial.println(
-    " %"
-  );
-
-
-  // ===================================================
-  // REMOVE REFERENCE LOAD + ZERO TEST
-  // ===================================================
-
-  Serial.println();
-  Serial.println(
-    "Lepaskan massa referensi. Menunggu 3 detik..."
-  );
-
-
-  showOLED(
-    "ZERO TEST",
-    "Remove reference",
-    "Wait..."
-  );
-
-
-  delay(3000);
-
-
-  float zeroWeight =
-    scale.get_units(
-      READING_SAMPLES
-    );
-
-
-  Serial.print(
-    "Zero measurement: "
-  );
-
-  Serial.print(
-    zeroWeight,
-    2
-  );
-
-  Serial.println(
-    " g"
-  );
-
-
-  // ===================================================
-  // READY FOR FREE MEASUREMENT
-  // ===================================================
-
-  Serial.println();
-  Serial.println("========================================");
-  Serial.println(" Calibration selesai.");
-  Serial.println(" SYSTEM READY");
-  Serial.println("========================================");
-
-  Serial.println(
-    "Beban pengukuran sekarang BEBAS."
-  );
-
-  Serial.println(
-    "Tutup Serial Monitor, lalu jalankan Python logger."
-  );
-
-
-  showOLED(
-    "READY",
-    "Load measurement",
-    "Free load"
-  );
-
-
-  delay(2000);
-
-
-  // ===================================================
-  // CSV START MARKER
-  // ===================================================
-
-  Serial.println(
-    "CSV_START"
-  );
-
-
-  Serial.println(
-    "timestamp_ms,weight_g"
-  );
+  pindah(ST_STABILISASI);
 }
-
 
 // =====================================================
 // LOOP
 // =====================================================
-
 void loop() {
 
-  // ===================================================
-  // CHECK HX711
-  // ===================================================
+  float rata = 0.0f;
+  float sebaran = 0.0f;
 
-  if (!scale.is_ready()) {
+  switch (status) {
 
-    Serial.println(
-      "HX711 : NOT READY"
-    );
+    // -------------------------------------------------
+    // STABILISASI HX711
+    // -------------------------------------------------
+    case ST_STABILISASI:
 
+      if (!timbangan.wait_ready_timeout(TIMEOUT_AWAL_MS)) {
+        masukError();
+        break;
+      }
 
-    showOLED(
-      "HX711",
-      "NOT READY"
-    );
+      if (millis() - waktuStatus >= WAKTU_STABILISASI_MS) {
+        pindah(ST_TARE);
+      }
 
+      break;
 
-    delay(500);
+    // -------------------------------------------------
+    // TARE / ZEROING
+    // -------------------------------------------------
+    case ST_TARE:
 
-    return;
+      if (!bacaRataRata(
+            SAMPEL_KALIBRASI,
+            rata,
+            sebaran
+          )) {
+
+        masukError();
+        break;
+      }
+
+      if (sebaran > BATAS_SPREAD_COUNTS) {
+
+        Serial.print(F("Tare tidak stabil (sebaran = "));
+        Serial.print(sebaran, 0);
+        Serial.println(F("), ulangi..."));
+
+        break;
+      }
+
+      titikNol = rata;
+
+      Serial.print(F("C0 = "));
+      Serial.print(titikNol, 1);
+      Serial.println(F(" counts"));
+
+      // =================================================
+      // PERUBAHAN UTAMA:
+      // Tidak menunggu acuan 1000 g.
+      // Langsung masuk mode pembacaan RAW.
+      // =================================================
+      pindah(ST_UKUR);
+
+      break;
+
+    // -------------------------------------------------
+    // MODE RAW
+    // -------------------------------------------------
+    case ST_UKUR:
+
+      if (!bacaRataRata(
+            SAMPEL_UKUR,
+            rata,
+            sebaran
+          )) {
+
+        masukError();
+        break;
+      }
+
+      // Hanya tampilkan RAW.
+      // Tidak ada DELTA.
+      // Tidak ada perhitungan massa gram.
+      Serial.print(F("RAW = "));
+      Serial.println(rata, 1);
+
+      tampilRAW(rata);
+
+      break;
+
+    // -------------------------------------------------
+    // STATE KALIBRASI
+    // -------------------------------------------------
+    // Tetap dipertahankan untuk tahap kalibrasi berikutnya,
+    // tetapi belum dipanggil pada mode sekarang.
+    case ST_KALIBRASI: {
+
+      if (!bacaRataRata(
+            SAMPEL_KALIBRASI,
+            rata,
+            sebaran
+          )) {
+
+        masukError();
+        break;
+      }
+
+      float c1 = rata;
+      float perubahanCounts = c1 - titikNol;
+
+      Serial.print(F("C1 = "));
+      Serial.print(c1, 1);
+      Serial.println(F(" counts"));
+
+      Serial.print(F("C1 - C0 = "));
+      Serial.print(perubahanCounts, 1);
+      Serial.println(F(" counts"));
+
+      if (
+        sebaran > BATAS_SPREAD_COUNTS ||
+        fabs(perubahanCounts) < AMBANG_PERUBAHAN_COUNTS
+      ) {
+
+        Serial.println(
+          F("C1 tidak valid / tidak stabil, kembali menunggu acuan.")
+        );
+
+        pindah(ST_TUNGGU_ACUAN);
+        break;
+      }
+
+      // K = (C1 - C0) / massa acuan
+      faktorKalibrasi =
+        perubahanCounts / MASSA_ACUAN_G;
+
+      Serial.print(F("Faktor K = "));
+      Serial.print(faktorKalibrasi, 4);
+      Serial.println(F(" counts/g"));
+
+      pindah(ST_KAL_OK);
+
+      break;
+    }
+
+    // -------------------------------------------------
+    // CAL OK
+    // -------------------------------------------------
+    case ST_KAL_OK:
+
+      if (
+        millis() - waktuStatus >=
+        WAKTU_TAMPIL_CAL_MS
+      ) {
+
+        pindah(ST_UKUR);
+      }
+
+      break;
+
+    // -------------------------------------------------
+    // MENUNGGU ACUAN
+    // -------------------------------------------------
+    case ST_TUNGGU_ACUAN:
+
+      // Tidak digunakan pada mode RAW.
+      // Jika state ini tercapai secara tidak sengaja,
+      // kembali ke mode RAW.
+      pindah(ST_UKUR);
+
+      break;
+
+    // -------------------------------------------------
+    // ERROR
+    // -------------------------------------------------
+    case ST_ERROR:
+
+      if (
+        millis() - waktuStatus >=
+        WAKTU_COBA_ULANG_MS
+      ) {
+
+        waktuStatus = millis();
+
+        if (timbangan.is_ready()) {
+
+          Serial.println(
+            F("HX711 kembali merespons, mengulang dari awal.")
+          );
+
+          pindah(ST_STABILISASI);
+        }
+      }
+
+      break;
   }
-
-
-  // ===================================================
-  // READ WEIGHT
-  //
-  // m = (RAW - RAW_0) / C
-  // ===================================================
-
-  float weight =
-    scale.get_units(
-      READING_SAMPLES
-    );
-
-
-  // ===================================================
-  // ZERO DEAD BAND
-  //
-  // Hanya noise kecil yang dihilangkan.
-  // Nilai negatif yang signifikan tetap ditampilkan.
-  // ===================================================
-
-  if (
-    weight > -ZERO_THRESHOLD &&
-    weight < ZERO_THRESHOLD
-  ) {
-
-    weight = 0.0;
-  }
-
-
-  // ===================================================
-  // SERIAL CSV OUTPUT
-  // ===================================================
-
-  Serial.print(
-    millis()
-  );
-
-  Serial.print(",");
-
-  Serial.println(
-    weight,
-    2
-  );
-
-
-  // ===================================================
-  // OLED OUTPUT
-  // ===================================================
-
-  display.clearDisplay();
-
-  display.setTextColor(
-    SSD1306_WHITE
-  );
-
-
-  // -------------------------
-  // TITLE
-  // -------------------------
-
-  display.setTextSize(1);
-
-  display.setCursor(0, 0);
-
-  display.println(
-    "WEIGHT"
-  );
-
-
-  // -------------------------
-  // WEIGHT VALUE
-  //
-  // >= 1000 g: tanpa desimal agar muat di layar
-  // -------------------------
-
-  display.setTextSize(3);
-
-  display.setCursor(0, 18);
-
-  display.print(
-    weight,
-    (fabs(weight) >= 1000.0) ? 0 : 1
-  );
-
-
-  // -------------------------
-  // UNIT
-  // -------------------------
-
-  display.setTextSize(1);
-
-  display.setCursor(110, 30);
-
-  display.println(
-    "g"
-  );
-
-
-  display.display();
-
-
-  // ===================================================
-  // UPDATE RATE
-  // ===================================================
-
-  // 500 ms = sekitar 2 data/second
-
-  delay(500);
 }

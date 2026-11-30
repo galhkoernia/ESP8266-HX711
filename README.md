@@ -1,124 +1,254 @@
-# ESP8266 HX711 Load Cell — Serial CSV Logger
+# HX711 Load Cell Data Analysis
 
-ESP8266 NodeMCU, HX711, beam load cell, dan OLED. Data pengukuran dikirim melalui USB Serial dalam format CSV dan direkam oleh Python.
+## Overview
 
-## Struktur
+Project ini memisahkan tiga tahap pengolahan data load cell:
+
+1. **Data acquisition** — ESP8266 membaca HX711; `tools/record_serial.py`
+   merekam pembacaan RAW dari Serial ke CSV netral.
+2. **Experiment dataset** — dataset dipilih dan diberi label berdasarkan
+   kondisi eksperimen yang benar-benar dilakukan.
+3. **Advanced analysis** — `analysis/analyze_experiment.py` mengolah dataset
+   eksperimen dalam format berat gram dan menyimpan statistik serta grafik.
+
+`tools/analyze_data.py` menyediakan inspeksi dan statistik dasar. Tidak ada
+klasifikasi otomatis berdasarkan nilai RAW, dan project ini tidak menggunakan
+machine learning.
+
+## Hardware
+
+Firmware dalam repository menggunakan:
+
+- ESP8266 NodeMCU
+- HX711
+- Load cell / beam load cell
+- OLED berbasis SSD1306, ukuran 128 × 64
+
+Pin yang ditentukan di firmware: HX711 DOUT pada D6 dan SCK pada D5; OLED SDA
+pada D2 dan SCL pada D1. Firmware memakai alamat OLED `0x3C`. Hubungkan load
+cell ke terminal HX711 sesuai dokumentasi komponen; warna kabel dapat berbeda
+antar load cell.
+
+## Firmware
+
+Firmware membaca HX711 dan mengirim pembacaan mentah lewat Serial pada
+115200 baud. Baris RAW yang dipancarkan berbentuk:
 
 ```text
-esp8266_hx711_csv_project/
+RAW = -7073.8
+RAW = -6922.6
+RAW = -4509.0
+```
+
+Firmware juga mengirim pesan status lain; recorder hanya menyimpan baris yang
+sesuai format `RAW = <angka>`. Nilai ini bukan satuan gram dan tahap akuisisi
+tidak menentukan beban yang terpasang.
+
+## Python Tools
+
+Dependency Python tercantum di [tools/requirements.txt](tools/requirements.txt).
+Panduan lebih rinci tersedia di [tools/README.md](tools/README.md).
+
+### `tools/record_serial.py`
+
+Membuka port Serial, mengenali nilai RAW, menambahkan timestamp UTC dari
+komputer, indeks sampel dan ID sesi, lalu menambahkan baris ke CSV akuisisi.
+Output default adalah `data/raw_data.csv`. Recorder tidak menambahkan label
+beban atau mengubah RAW menjadi berat.
+
+### `tools/analyze_data.py`
+
+Memeriksa CSV dan satu kolom numerik: jumlah baris, pembacaan valid, nilai
+kosong/tidak valid, mean, minimum, maksimum, dan standar deviasi sampel.
+Ringkasan dicetak ke terminal; script ini tidak membuat file hasil atau
+membandingkan data dengan beban referensi. Kolom default adalah `raw_value`,
+dengan `weight_g` sebagai fallback untuk CSV lama.
+
+## Experiment Dataset
+
+Dataset eksperimen ditempatkan secara sadar oleh pengguna di folder
+`analysis/data/`:
+
+```text
+analysis/
+├── data/
+│   ├── 1kg/
+│   ├── 2kg/
+│   ├── 3kg/
+│   ├── 4kg/
+│   └── 5kg/
+└── results/
+    ├── 1kg/
+    ├── 2kg/
+    ├── 3kg/
+    ├── 4kg/
+    ├── 5kg/
+    └── comparison/
+```
+
+Nama folder menyatakan kondisi eksperimen aktual yang dipilih pengguna.
+Acquisition tools tidak menentukan label 1kg, 2kg, dan seterusnya dari nilai
+RAW. Saat ini `analyze_experiment.py` mengharapkan file
+`analysis/data/<label>/load_cell_data.csv` dengan kolom `timestamp_ms,weight_g`;
+`weight_g` harus sudah berisi nilai berat dalam gram. Tidak ada tool di
+repository ini yang mengonversi CSV RAW menjadi format tersebut.
+
+## Advanced Analysis
+
+`analysis/analyze_experiment.py` membaca dataset untuk kelima label `1kg`
+sampai `5kg`. Untuk setiap dataset, script menghitung mean, median, minimum,
+maksimum, range, standar deviasi, coefficient of variation (CV), jumlah
+pembacaan negatif, interval sampling, serta error absolut dan relatif terhadap
+nilai referensi label tersebut. Script juga membuat grafik pengukuran terhadap
+waktu, distribusi, error terhadap waktu, dan boxplot. Perbandingan antar label
+mencakup mean pengukuran vs referensi, mean absolute error, standar deviasi,
+dan error relatif.
+
+Script tidak menyediakan argumen CLI; semua lima file input harus sudah ada
+dengan format yang sesuai sebelum dijalankan. Perhitungan ini tidak mengubah
+file dataset sumber.
+
+## Data Flow
+
+```text
+ESP8266 + HX711
+       ↓
+     Serial
+       ↓
+tools/record_serial.py
+       ↓
+Raw acquisition data (data/raw_data.csv)
+       ↓
+tools/analyze_data.py (inspeksi/statistik dasar opsional)
+       ↓
+Pemilihan dataset berdasarkan kondisi eksperimen
+       ↓
+analysis/data/1kg ... analysis/data/5kg
+       ↓
+analysis/analyze_experiment.py
+       ↓
+analysis/results/
+       ↓
+analysis/results/comparison/
+```
+
+Pemilihan dan pelabelan dataset dilakukan secara eksplisit berdasarkan
+eksperimen, bukan inferensi dari nilai RAW.
+
+## Installation
+
+Jalankan dari root repository:
+
+```powershell
+python -m pip install -r tools\requirements.txt
+```
+
+File requirements berisi `pyserial`, `pandas`, `numpy`, dan `matplotlib`.
+
+## Usage
+
+### 1. Rekam Serial
+
+Tutup Serial Monitor lain yang memakai port, kemudian jalankan:
+
+```powershell
+python tools\record_serial.py --port COM4
+```
+
+`--port`, `--baudrate`, dan `--output` tersedia; nilai default masing-masing
+adalah `COM4`, `115200`, dan `data/raw_data.csv`. Tekan `Ctrl+C` untuk berhenti.
+
+### 2. Analisis dasar
+
+```powershell
+python tools\analyze_data.py
+python tools\analyze_data.py --input data\raw_data.csv
+```
+
+Argumen yang tersedia adalah `--input` dan `--value-column`. Analisis dasar
+mencetak statistik ke terminal.
+
+### 3. Analisis eksperimen
+
+Setelah kelima file dataset eksperimen tersedia, jalankan:
+
+```powershell
+python analysis\analyze_experiment.py
+```
+
+Script ini tidak memiliki argument parser. Ia membaca seluruh dataset 1kg
+sampai 5kg dan berhenti dengan error jika file atau kolom wajib tidak tersedia.
+
+## Output
+
+Recorder menambahkan baris ke CSV netral dengan format:
+
+```csv
+timestamp,raw_value,sample_index,session_id
+2026-11-30T15:52:44.226+00:00,-625.2,1,7b665558-a280-40e8-92e1-557caef92400
+```
+
+Timestamp adalah waktu UTC dari komputer; `sample_index` dimulai dari 1 pada
+setiap proses recorder. CSV yang sudah ada hanya dapat ditambahkan jika
+header-nya cocok. `analyze_data.py` tidak menyimpan output file.
+
+Untuk setiap label eksperimen, advanced analysis menghasilkan
+`processed_data.csv`, `statistics.csv`, dan empat gambar di
+`analysis/results/<label>/plots/`. Perbandingan disimpan sebagai
+`analysis/results/comparison/load_comparison.csv` dan empat gambar PNG.
+
+## Project Structure
+
+```text
+.
+├── README.md
+├── docs/
+│   ├── DATA_PIPELINE.md
+│   └── EXPERIMENT_WORKFLOW.md
 ├── firmware/
 │   └── esp8266_hx711_oled/
 │       └── esp8266_hx711_oled.ino
 ├── tools/
-│   ├── record_serial.py
+│   ├── README.md
 │   ├── analyze_data.py
+│   ├── record_serial.py
 │   └── requirements.txt
 ├── data/
+│   ├── .gitkeep
 │   ├── load_cell_data.csv
-│   └── .gitkeep
-└── README.md
+│   └── raw_data.csv             # dibuat saat recording
+└── analysis/
+    ├── analyze_experiment.py
+    ├── data/
+    │   ├── 1kg/
+    │   ├── 2kg/
+    │   ├── 3kg/
+    │   ├── 4kg/
+    │   └── 5kg/
+    └── results/
+        ├── 1kg/
+        ├── 2kg/
+        ├── 3kg/
+        ├── 4kg/
+        ├── 5kg/
+        └── comparison/
 ```
 
-## Wiring
+`raw_data.csv` dan file hasil eksperimen/analisis dibuat atau diisi saat
+digunakan; folder kategori bukan tujuan otomatis recorder.
 
-### OLED → ESP8266
+## Workflow Eksperimen
 
-| OLED | ESP8266 |
-|---|---|
-| VCC | 3V3 |
-| GND | GND |
-| SDA | D2 / GPIO4 |
-| SCL | D1 / GPIO5 |
+1. Jalankan firmware dan pastikan Serial Monitor menunjukkan baris `RAW = ...`.
+2. Rekam data ke CSV netral.
+3. Jalankan inspeksi dasar untuk memeriksa pembacaan.
+4. Berdasarkan kondisi eksperimen yang dilakukan, siapkan dataset yang sesuai
+   di folder kategori. Dataset lanjutan harus menggunakan format
+   `timestamp_ms,weight_g` dan nilai gram yang sudah dikalibrasi.
+5. Pastikan dataset tersedia untuk semua kategori 1kg–5kg.
+6. Jalankan advanced analysis dan periksa output di `analysis/results/`.
 
-### HX711 → ESP8266
-
-| HX711 | ESP8266 |
-|---|---|
-| VCC | 3V3 |
-| GND | GND |
-| DOUT/DT | D6 / GPIO12 |
-| SCK/CLK | D5 / GPIO14 |
-
-Hubungkan load cell ke terminal E+, E-, A+, dan A- HX711. Verifikasi warna kabel dengan datasheet load cell karena warna kabel tidak universal.
-
-## 1. Upload firmware
-
-Buka `firmware/esp8266_hx711_oled/esp8266_hx711_oled.ino` dan atur `REFERENCE_WEIGHT_GRAM` sesuai massa referensi yang digunakan. Firmware melakukan tare, kalibrasi, menampilkan hasil pada OLED, dan mengirim data dalam format `timestamp_ms,weight_g`.
-
-## 2. Siapkan Python
-
-Dari folder `tools`, install dependency:
-
-```bash
-pip install -r requirements.txt
-```
-
-## 3. Tentukan COM port
-
-Di `tools/record_serial.py`, ubah `PORT = "COM4"` sesuai COM port ESP8266. Tutup Arduino Serial Monitor sebelum menjalankan recorder.
-
-## 4. Jalankan recorder
-
-Dari folder `tools`:
-
-```bash
-python record_serial.py
-```
-
-Setelah firmware mengirim marker `CSV_START`, data direkam ke `data/load_cell_data.csv` dengan format berikut:
-
-```csv
-timestamp_ms,weight_g
-12500,99.83
-13000,100.12
-13500,99.94
-14000,100.05
-```
-
-Tekan `Ctrl+C` untuk menghentikan recording. CSV mentah disimpan dan tidak ditimpa oleh proses analisis.
-
-## 5. Analyze Measurement Data
-
-Setelah recording selesai, dari folder `tools` jalankan:
-
-```bash
-python analyze_data.py
-```
-
-Script membaca `data/load_cell_data.csv` relatif terhadap lokasi script. Nilai `REFERENCE_WEIGHT` di `analyze_data.py` harus disesuaikan dengan massa referensi aktual eksperimen. Data bukan numerik diabaikan dalam dataframe analisis, tetapi file CSV asli tidak diubah. Semua nilai numerik, termasuk nilai negatif, tetap masuk statistik; tidak ada filtering atau penghapusan outlier.
-
-Analyzer menghitung:
-
-- jumlah data mentah dan jumlah data valid;
-- rata-rata, minimum, maksimum, dan standar deviasi sampel;
-- jumlah serta persentase data negatif;
-- error absolut dan error relatif terhadap massa referensi.
-
-## Pipeline
-
-```text
-Load Cell
-    ↓
-HX711
-    ↓
-ESP8266
-    ↓
-USB Serial
-    ↓
-record_serial.py
-    ↓
-load_cell_data.csv
-    ↓
-analyze_data.py
-    ↓
-Statistical Analysis
-    ├── Mean
-    ├── Minimum / Maximum
-    ├── Standard Deviation
-    ├── Error terhadap Reference
-    └── Negative Data Analysis
-```
-
-## Catatan kalibrasi
-
-Calibration factor dihitung berdasarkan massa referensi dan pembacaan tare. Gunakan massa yang diketahui dengan baik dan pasang load cell secara mekanis seperti kondisi pengukuran sebenarnya.
+Langkah konversi/kalibrasi RAW ke gram tidak disediakan oleh script dalam
+repository ini. Detail alur dan batas tiap tahap ada di
+[docs/DATA_PIPELINE.md](docs/DATA_PIPELINE.md) dan
+[docs/EXPERIMENT_WORKFLOW.md](docs/EXPERIMENT_WORKFLOW.md).
