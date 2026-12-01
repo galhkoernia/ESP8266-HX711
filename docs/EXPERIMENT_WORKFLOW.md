@@ -19,9 +19,9 @@ python -m pip install -r tools\requirements.txt
 
 ## Firmware
 
-Jalankan firmware ESP8266 yang membaca HX711. Firmware saat ini mengirim
-pembacaan RAW melalui Serial pada 115200 baud dan juga dapat mengirim pesan
-status. Pastikan baris RAW terlihat, misalnya `RAW = -7073.8`.
+Jalankan firmware ESP8266 yang membaca HX711. Setelah kalibrasi berhasil,
+firmware mencetak `[CALIBRATION_DONE]` dan baris pengukuran seperti
+`ADC = -1300.5 counts | Massa = 25.4 g`.
 
 Firmware menggunakan OLED SSD1306 128 × 64 pada alamat `0x3C`. OLED tidak
 diperlukan untuk parsing data oleh Python; recorder menggunakan keluaran
@@ -29,23 +29,26 @@ Serial. Repository tidak menyediakan command build/upload firmware khusus.
 
 ## Serial Acquisition
 
-Dari root repository, jalankan recorder dengan port yang benar:
+Dari root repository, jalankan recorder sebelum melakukan tare. Karena
+recorder membuka port serial, gunakan terminal recorder (bukan Arduino Serial
+Monitor) untuk mengirim `z` dan `c` dengan mengetikkannya lalu menekan Enter:
 
 ```powershell
 python tools\record_serial.py --port COM4
 ```
 
 Opsi yang tersedia: `--port`, `--baudrate`, dan `--output`. Default-nya
-`COM4`, `115200`, dan `data/raw_data.csv`. Tekan `Ctrl+C` untuk menghentikan
-rekaman. Recorder hanya menyimpan baris `RAW = <angka>`; pesan lain diabaikan.
-CSV netral menggunakan header:
+`COM4`, `115200`, dan `data/raw_data.csv`. Recorder menunggu marker kalibrasi
+dan mengabaikan keluaran serial lain. Setelah itu setiap pengukuran valid
+langsung ditulis dan di-flush ke CSV. Tekan `Ctrl+C` untuk menghentikan
+rekaman. Format CSV:
 
 ```csv
-timestamp,raw_value,sample_index,session_id
+timestamp,raw,mass_g
 ```
 
-Recorder menambahkan data ke file yang sesuai header tersebut. Ia tidak
-menghapus isi lama dan tidak menambahkan kolom kategori beban.
+Recorder menambahkan data ke file yang sesuai header tersebut dan tidak
+menghapus isi lama atau menambahkan kolom kategori beban.
 
 ## Raw Data Validation
 
@@ -58,7 +61,7 @@ python tools\analyze_data.py
 Untuk memilih file atau kolom lain, gunakan argumen yang tersedia:
 
 ```powershell
-python tools\analyze_data.py --input data\raw_data.csv --value-column raw_value
+python tools\analyze_data.py --input data\raw_data.csv --value-column raw
 ```
 
 Output terminal menunjukkan jumlah baris, nilai numerik valid, nilai kosong
@@ -80,11 +83,10 @@ analysis/data/5kg/load_cell_data.csv
 ```
 
 Label 1kg, misalnya, hanya digunakan untuk data yang memang direkam saat
-eksperimen 1 kg. Ulangi prinsip yang sama untuk beban lain. Jangan menaruh CSV
-RAW langsung sebagai dataset lanjutan dengan asumsi nilainya sudah gram:
-analisis eksperimen mewajibkan `timestamp_ms,weight_g`, sedangkan recorder RAW
-menghasilkan `timestamp,raw_value,sample_index,session_id`. Repository belum
-menyediakan konverter atau prosedur kalibrasi otomatis di antara kedua format
+eksperimen 1 kg. Ulangi prinsip yang sama untuk beban lain. Nilai `mass_g`
+pada CSV recorder sudah dikalibrasi oleh firmware, tetapi dataset lanjutan
+mewajibkan format `timestamp_ms,weight_g`, sedangkan recorder menghasilkan
+`timestamp,raw,mass_g`. Repository belum menyediakan konverter antarformat
 tersebut.
 
 ## Analysis
@@ -128,15 +130,14 @@ dijalankan; data input di `analysis/data/` tidak ditimpa.
 ## Troubleshooting
 
 - **Serial tidak terbaca / port tidak bisa dibuka:** pastikan `--port` cocok
-  dengan perangkat dan tutup Serial Monitor atau aplikasi lain yang memakai
-  port tersebut.
-- **Data RAW tidak muncul:** pastikan firmware berjalan dan mengeluarkan baris
-  `RAW = <angka>`; pesan status saja tidak direkam.
-- **Format data RAW tidak valid:** recorder mengabaikan baris yang bukan format
-  `RAW = <angka>` dan menampilkan warning untuk nilai RAW yang tidak numerik
-  atau non-finite.
+  dengan perangkat dan tutup aplikasi lain yang memakai port tersebut.
+- **Data tidak muncul:** pastikan firmware mencetak `[CALIBRATION_DONE]`
+  setelah kalibrasi, lalu mengirim baris
+  `ADC = ... counts | Massa = ... g`.
+- **Baris serial tidak valid:** recorder mengabaikan pesan status dan baris
+  yang tidak cocok dengan format pengukuran firmware.
 - **Header CSV output tidak cocok:** gunakan file output baru atau pilih file
-  yang header-nya `timestamp,raw_value,sample_index,session_id`; recorder
+  yang header-nya `timestamp,raw,mass_g`; recorder
   menolak header lain untuk melindungi data yang ada.
 - **File dataset tidak ditemukan:** pastikan kelima berkas
   `analysis/data/<kategori>/load_cell_data.csv` tersedia; analisis memproses

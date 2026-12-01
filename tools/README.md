@@ -1,8 +1,8 @@
 # Tools: akuisisi dan inspeksi dasar
 
-Tools hanya membaca serta menyimpan nilai sensor yang dikirim firmware sebagai
-`RAW = <angka>`. Tools tidak mengetahui beban yang terpasang dan tidak
-mengategorikan data ke folder `1kg`, `2kg`, atau kategori beban lain.
+Recorder menunggu marker kalibrasi dari firmware, lalu menyimpan pembacaan
+massa yang sudah dihitung firmware. Tools tidak mengetahui beban yang
+terpasang dan tidak mengategorikan data ke folder eksperimen.
 
 ## Instalasi
 
@@ -12,7 +12,8 @@ Dari root repository:
 python -m pip install -r tools\requirements.txt
 ```
 
-Tutup Arduino Serial Monitor sebelum membuka port serial dengan recorder.
+Recorder membuka port serial secara eksklusif; gunakan terminal recorder untuk
+mengirim `z` (tare) dan `c` (kalibrasi), bukan Arduino Serial Monitor.
 
 ## Rekam data serial
 
@@ -29,21 +30,21 @@ Port default adalah `COM4`, baud rate default `115200`, dan output default
 python tools\record_serial.py --port COM5 --baudrate 115200 --output data\session.csv
 ```
 
-Recorder mengenali baris `RAW = <angka>`, mengabaikan pesan serial lain, dan
-menambahkan baris ke file netral (tanpa menimpa data yang sudah ada). File yang
-sudah ada harus memiliki header yang cocok. Tekan `Ctrl+C` untuk berhenti.
+Recorder menunggu `[CALIBRATION_DONE]` sebelum menerima baris pengukuran
+`ADC = ... counts | Massa = ... g`. Baris status dan pembacaan sebelum
+kalibrasi diabaikan. Setelah marker diterima, setiap pembacaan valid langsung
+ditambahkan dan di-flush ke CSV. File yang sudah ada tidak ditimpa dan harus
+memiliki header yang cocok. Tekan `Ctrl+C` untuk berhenti.
 
 Format CSV:
 
 ```csv
-timestamp,raw_value,sample_index,session_id
-2026-11-30T15:52:44.226+00:00,-625.2,1,7b665558-a280-40e8-92e1-557caef92400
-2026-11-30T15:52:45.226+00:00,-993.0,2,7b665558-a280-40e8-92e1-557caef92400
+timestamp,raw,mass_g
+2026-11-30T15:52:44.226+00:00,-1300.5,25.4
 ```
 
-Timestamp dicatat oleh komputer dalam UTC. `sample_index` dimulai dari 1 untuk
-setiap proses recorder dan `session_id` membedakan proses perekaman. Nilai
-negatif tetap disimpan apa adanya.
+Timestamp dicatat oleh komputer dalam UTC. `raw` dan `mass_g` disalin dari
+keluaran firmware; Python tidak menghitung ulang massa atau faktor kalibrasi.
 
 ## Inspeksi dan statistik dasar
 
@@ -53,11 +54,10 @@ python tools\analyze_data.py --input data\session.csv
 ```
 
 Analyzer melaporkan jumlah baris, pembacaan valid, nilai kosong/tidak valid,
-rata-rata, minimum, maksimum, dan standar deviasi sampel. Statistik hanya
-merangkum nilai pada kolom `raw_value`; tidak menyimpulkan massa atau kategori
-beban. Untuk memeriksa CSV lama dengan kolom `weight_g`, analyzer mendukung
-kolom tersebut sebagai fallback kompatibilitas, tanpa membandingkannya dengan
-referensi beban. Kolom lain dapat dipilih eksplisit dengan `--value-column`.
+rata-rata, minimum, maksimum, dan standar deviasi sampel. Kolom default adalah
+`raw` untuk CSV recorder terbaru, dengan kompatibilitas untuk CSV lama yang
+memiliki `raw_value` atau `weight_g`. Kolom lain dapat dipilih eksplisit
+dengan `--value-column`.
 
 ## Dataset dan analisis eksperimen
 
@@ -66,8 +66,9 @@ memang telah dipilih ke folder yang sesuai di `analysis/data/`; tools tidak
 memindahkan atau mengategorikan hasil akuisisi. Untuk kompatibilitas dengan
 `analysis/analyze_experiment.py`, file eksperimen harus memakai format
 `timestamp_ms,weight_g` dan nilai berat dalam gram yang sudah dikalibrasi.
-CSV RAW tidak boleh dianggap sebagai gram tanpa kalibrasi yang ditentukan
-pengguna.
+Kolom `raw` pada CSV recorder tetap dalam counts, sedangkan `mass_g` berisi
+massa terkalibrasi dari firmware. Tidak ada konverter otomatis dari format
+recorder ke format dataset analisis.
 
 Script analisis eksperimen, algoritma statistik, dan lokasi output
 `analysis/results/` tidak diubah oleh tools ini.

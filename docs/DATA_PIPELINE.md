@@ -9,42 +9,43 @@ dianggap sebagai identitas atau satuan beban.
 ## 2. Acquisition Layer
 
 Firmware pada ESP8266 NodeMCU membaca HX711 yang terhubung ke load cell.
-Dalam mode pembacaan RAW, firmware mengirim nilai melalui Serial pada 115200
-baud, dengan baris seperti:
+Setelah kalibrasi berhasil, firmware mengirim marker `[CALIBRATION_DONE]`,
+lalu pengukuran melalui Serial pada 115200 baud, dengan baris seperti:
 
 ```text
-RAW = -7073.8
+ADC = -1300.5 counts | Massa = 25.4 g
 ```
 
-Serial juga dapat memuat pesan status. Recorder hanya memproses baris yang
-diawali label `RAW` dan memiliki nilai numerik finite setelah tanda `=`.
-Pembacaan tidak diklasifikasikan sebagai berat tertentu.
+Serial juga memuat pesan status dan hasil tare/kalibrasi. Recorder mengabaikan
+semuanya sampai marker, lalu hanya memproses baris pengukuran yang lengkap.
+Massa tidak dihitung ulang oleh Python.
 
 ## 3. Recording Layer
 
-`tools/record_serial.py` membuka port Serial (default `COM4`), membaca baris,
-mem-parsing nilai RAW, mencatat waktu UTC komputer, lalu menambahkan baris ke
-CSV. Output default `data/raw_data.csv`; opsi CLI yang tersedia adalah
+`tools/record_serial.py` membuka port Serial (default `COM4`), menunggu marker
+kalibrasi, mem-parsing nilai RAW dan massa, mencatat waktu UTC komputer, lalu
+menambahkan baris ke CSV. Perintah `z` dan `c` dapat diketik di terminal
+recorder dan diteruskan ke firmware. Output default `data/raw_data.csv`; opsi
+CLI yang tersedia adalah
 `--port`, `--baudrate`, dan `--output`.
 
 Format aktual CSV:
 
 ```csv
-timestamp,raw_value,sample_index,session_id
-2026-11-30T15:52:44.226+00:00,-625.2,1,7b665558-a280-40e8-92e1-557caef92400
+timestamp,raw,mass_g
+2026-11-30T15:52:44.226+00:00,-1300.5,25.4
 ```
 
-Data acquisition bersifat netral: kolomnya tidak memiliki label beban.
 Recorder membuat direktori output jika diperlukan dan membuka file dalam mode
-append. Jika file sudah berisi data, header harus sama dengan
-`timestamp,raw_value,sample_index,session_id`; file dengan header lain ditolak
-agar CSV lama tidak tertimpa atau tercampur.
+append. Setiap baris langsung di-flush. Jika file sudah berisi data, header
+harus sama dengan `timestamp,raw,mass_g`; file dengan header lain ditolak agar
+data lama tidak tertimpa atau tercampur.
 
 ## 4. Basic Processing
 
-`tools/analyze_data.py` membaca CSV, memilih `raw_value` secara default (atau
-`weight_g` untuk kompatibilitas CSV lama), dan memvalidasi nilai numerik
-finite. Opsi `--input` memilih file dan `--value-column` memilih kolom nilai.
+`tools/analyze_data.py` membaca CSV, memilih `raw` secara default (atau
+`raw_value`/`weight_g` untuk kompatibilitas CSV lama), dan memvalidasi nilai
+numerik finite. Opsi `--input` memilih file dan `--value-column` memilih kolom.
 
 Ringkasan dicetak ke terminal: jumlah baris, jumlah nilai numerik valid,
 jumlah kosong, jumlah tidak valid, mean, minimum, maksimum, dan standar
@@ -66,7 +67,7 @@ kondisi yang benar-benar dipasang. Contoh untuk beban 1 kg:
 ```text
 Eksperimen dengan beban 1 kg
     ↓
-hasil acquisition netral
+hasil acquisition terkalibrasi dari firmware
     ↓
 dataset dipilih dan disiapkan untuk eksperimen 1 kg
     ↓
@@ -78,11 +79,11 @@ ditempatkan masing-masing ke `analysis/data/2kg/`,
 `analysis/data/3kg/`, `analysis/data/4kg/`, atau `analysis/data/5kg/`.
 
 Label berasal dari kondisi eksperimen, bukan dari nilai, rentang, atau mean
-RAW. File input untuk analisis lanjutan wajib memiliki kolom
-`timestamp_ms,weight_g`; `weight_g` harus berupa pembacaan berat dalam gram.
-Tidak ada skrip di repository ini yang mengubah hasil RAW menjadi gram atau
-menyalin dan mengategorikan dataset secara otomatis. Penyiapan/kalibrasi
-tersebut harus dilakukan secara eksplisit sebelum analisis lanjutan.
+RAW. Kolom `mass_g` dalam CSV recorder sudah dihitung firmware; kolom `raw`
+tetap berupa counts. File input untuk analisis lanjutan wajib memiliki kolom
+`timestamp_ms,weight_g`. Tidak ada skrip di repository ini yang mengonversi
+format CSV recorder ke format tersebut atau menyalin dan mengategorikan
+dataset secara otomatis.
 
 ## 6. Advanced Analysis
 
@@ -121,8 +122,8 @@ pada lokasi output yang sama ketika analisis dijalankan kembali.
 
 | Component | Responsibility |
 |---|---|
-| ESP8266 firmware | Membaca HX711 dan mengirim pembacaan RAW melalui Serial. |
-| `tools/record_serial.py` | Acquisition: parsing RAW, timestamp, dan recording ke CSV netral. |
+| ESP8266 firmware | Membaca HX711 dan mengirim pembacaan RAW/massa melalui Serial. |
+| `tools/record_serial.py` | Acquisition: menunggu kalibrasi, parsing RAW/massa, timestamp, dan recording ke CSV. |
 | `tools/analyze_data.py` | Inspeksi, validasi, dan statistik dasar yang dicetak ke terminal. |
 | `analysis/data/1kg` ... `5kg` | Dataset eksperimen yang dipilih dan diberi label secara sadar oleh pengguna. |
 | `analysis/analyze_experiment.py` | Analisis lanjutan dan perbandingan dataset eksperimen dalam format gram. |

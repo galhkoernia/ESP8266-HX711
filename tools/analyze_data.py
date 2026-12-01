@@ -22,7 +22,10 @@ def parse_args():
     )
     parser.add_argument(
         "--value-column",
-        help="Numeric column to inspect (defaults to raw_value, then legacy weight_g).",
+        help=(
+            "Numeric column to inspect (defaults to raw, then raw_value "
+            "or legacy weight_g)."
+        ),
     )
     return parser.parse_args()
 
@@ -40,13 +43,15 @@ def main():
 
     value_column = args.value_column
     if value_column is None:
-        if "raw_value" in df.columns:
+        if "raw" in df.columns:
+            value_column = "raw"
+        elif "raw_value" in df.columns:
             value_column = "raw_value"
         elif "weight_g" in df.columns:
             value_column = "weight_g"
         else:
             raise SystemExit(
-                "ERROR: Kolom 'raw_value' tidak ditemukan. "
+                "ERROR: Kolom 'raw'/'raw_value' tidak ditemukan. "
                 "Gunakan --value-column untuk memilih kolom numerik."
             )
     elif value_column not in df.columns:

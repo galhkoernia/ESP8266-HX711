@@ -1,11 +1,17 @@
 # HX711 Load Cell Data Analysis
 
+## Wiring Preview
+
+<p align="center">
+  <img src="docs/esp8266-wiring-loadcell-5v.png" alt="Wiring Preview" width="100%">
+</p>
+
 ## Overview
 
 Project ini memisahkan tiga tahap pengolahan data load cell:
 
 1. **Data acquisition** — ESP8266 membaca HX711; `tools/record_serial.py`
-   merekam pembacaan RAW dari Serial ke CSV netral.
+   menunggu kalibrasi ESP lalu merekam pembacaan RAW dan massa dari Serial.
 2. **Experiment dataset** — dataset dipilih dan diberi label berdasarkan
    kondisi eksperimen yang benar-benar dilakukan.
 3. **Advanced analysis** — `analysis/analyze_experiment.py` mengolah dataset
@@ -31,18 +37,17 @@ antar load cell.
 
 ## Firmware
 
-Firmware membaca HX711 dan mengirim pembacaan mentah lewat Serial pada
-115200 baud. Baris RAW yang dipancarkan berbentuk:
+Firmware membaca HX711 dan mengirim pembacaan lewat Serial pada 115200 baud.
+Setelah kalibrasi berhasil, firmware mencetak marker `[CALIBRATION_DONE]`,
+lalu mengeluarkan pengukuran dalam bentuk:
 
 ```text
-RAW = -7073.8
-RAW = -6922.6
-RAW = -4509.0
+ADC = -1300.5 counts | Massa = 25.4 g
 ```
 
-Firmware juga mengirim pesan status lain; recorder hanya menyimpan baris yang
-sesuai format `RAW = <angka>`. Nilai ini bukan satuan gram dan tahap akuisisi
-tidak menentukan beban yang terpasang.
+Recorder mengabaikan semua pesan sebelum marker dan hanya menyimpan baris
+pengukuran setelah marker. Python tidak melakukan kalibrasi atau menghitung
+ulang massa.
 
 ## Python Tools
 
@@ -51,18 +56,19 @@ Panduan lebih rinci tersedia di [tools/README.md](tools/README.md).
 
 ### `tools/record_serial.py`
 
-Membuka port Serial, mengenali nilai RAW, menambahkan timestamp UTC dari
-komputer, indeks sampel dan ID sesi, lalu menambahkan baris ke CSV akuisisi.
-Output default adalah `data/raw_data.csv`. Recorder tidak menambahkan label
-beban atau mengubah RAW menjadi berat.
+Membuka port Serial, meneruskan perintah `z`/`c` yang diketik pada terminal,
+menunggu marker kalibrasi, lalu menambahkan pengukuran ke CSV secara realtime
+dengan timestamp UTC dari komputer. Output default adalah `data/raw_data.csv`.
+Recorder tidak menambahkan label beban atau mengubah RAW menjadi berat; massa
+pada CSV berasal dari firmware.
 
 ### `tools/analyze_data.py`
 
 Memeriksa CSV dan satu kolom numerik: jumlah baris, pembacaan valid, nilai
 kosong/tidak valid, mean, minimum, maksimum, dan standar deviasi sampel.
 Ringkasan dicetak ke terminal; script ini tidak membuat file hasil atau
-membandingkan data dengan beban referensi. Kolom default adalah `raw_value`,
-dengan `weight_g` sebagai fallback untuk CSV lama.
+membandingkan data dengan beban referensi. Kolom default mendukung `raw` dari
+format terbaru, `raw_value` dan `weight_g` dari file lama.
 
 ## Experiment Dataset
 
@@ -149,14 +155,18 @@ File requirements berisi `pyserial`, `pandas`, `numpy`, dan `matplotlib`.
 
 ### 1. Rekam Serial
 
-Tutup Serial Monitor lain yang memakai port, kemudian jalankan:
+Jalankan recorder sebelum memulai tare. Karena port serial hanya dapat dibuka
+oleh satu aplikasi, kirim `z` dan `c` dengan mengetikkannya pada terminal
+recorder (diikuti Enter), bukan melalui Arduino Serial Monitor:
 
 ```powershell
 python tools\record_serial.py --port COM4
 ```
 
 `--port`, `--baudrate`, dan `--output` tersedia; nilai default masing-masing
-adalah `COM4`, `115200`, dan `data/raw_data.csv`. Tekan `Ctrl+C` untuk berhenti.
+adalah `COM4`, `115200`, dan `data/raw_data.csv`. Recorder menunggu marker
+kalibrasi, lalu menyimpan setiap baris `ADC = ... counts | Massa = ... g`.
+Tekan `Ctrl+C` untuk berhenti.
 
 ### 2. Analisis dasar
 
@@ -181,15 +191,15 @@ sampai 5kg dan berhenti dengan error jika file atau kolom wajib tidak tersedia.
 
 ## Output
 
-Recorder menambahkan baris ke CSV netral dengan format:
+Recorder menambahkan baris ke CSV pengukuran dengan format:
 
 ```csv
-timestamp,raw_value,sample_index,session_id
-2026-11-30T15:52:44.226+00:00,-625.2,1,7b665558-a280-40e8-92e1-557caef92400
+timestamp,raw,mass_g
+2026-11-30T15:52:44.226+00:00,-1300.5,25.4
 ```
 
-Timestamp adalah waktu UTC dari komputer; `sample_index` dimulai dari 1 pada
-setiap proses recorder. CSV yang sudah ada hanya dapat ditambahkan jika
+Timestamp adalah waktu UTC dari komputer. Data baru hanya direkam setelah
+`[CALIBRATION_DONE]` dan CSV yang sudah ada hanya dapat ditambahkan jika
 header-nya cocok. `analyze_data.py` tidak menyimpan output file.
 
 Untuk setiap label eksperimen, advanced analysis menghasilkan
@@ -239,8 +249,10 @@ digunakan; folder kategori bukan tujuan otomatis recorder.
 
 ## Workflow Eksperimen
 
-1. Jalankan firmware dan pastikan Serial Monitor menunjukkan baris `RAW = ...`.
-2. Rekam data ke CSV netral.
+1. Jalankan `tools/record_serial.py` sebelum tare dan kirim `z` lalu `c`
+   melalui terminal recorder.
+2. Setelah firmware mencetak `[CALIBRATION_DONE]`, pengukuran tersimpan
+   otomatis ke CSV.
 3. Jalankan inspeksi dasar untuk memeriksa pembacaan.
 4. Berdasarkan kondisi eksperimen yang dilakukan, siapkan dataset yang sesuai
    di folder kategori. Dataset lanjutan harus menggunakan format
@@ -248,7 +260,8 @@ digunakan; folder kategori bukan tujuan otomatis recorder.
 5. Pastikan dataset tersedia untuk semua kategori 1kg–5kg.
 6. Jalankan advanced analysis dan periksa output di `analysis/results/`.
 
-Langkah konversi/kalibrasi RAW ke gram tidak disediakan oleh script dalam
-repository ini. Detail alur dan batas tiap tahap ada di
+Kalibrasi massa tetap dilakukan firmware. CSV recorder berformat
+`timestamp,raw,mass_g`; dataset analisis lanjutan tetap memerlukan
+`timestamp_ms,weight_g`. Detail alur dan batas tiap tahap ada di
 [docs/DATA_PIPELINE.md](docs/DATA_PIPELINE.md) dan
 [docs/EXPERIMENT_WORKFLOW.md](docs/EXPERIMENT_WORKFLOW.md).

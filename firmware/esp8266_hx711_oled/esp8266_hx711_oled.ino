@@ -1075,6 +1075,10 @@ void loop() {
           F("Sistem siap mengukur massa.")
         );
 
+        Serial.println(
+          F("[CALIBRATION_DONE]")
+        );
+
         pindah(
           ST_UKUR
         );
