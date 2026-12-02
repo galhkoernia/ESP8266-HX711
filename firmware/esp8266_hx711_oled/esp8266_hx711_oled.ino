@@ -6,6 +6,7 @@
 // =====================================================
 // PIN ESP8266
 // =====================================================
+
 #define OLED_SDA D2
 #define OLED_SCL D1
 
@@ -15,6 +16,7 @@
 // =====================================================
 // OLED
 // =====================================================
+
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
 #define OLED_RESET -1
@@ -30,42 +32,47 @@ Adafruit_SSD1306 display(
 bool oledSiap = false;
 
 // =====================================================
-// HX711 & PARAMETER
+// HX711
 // =====================================================
+
 HX711 timbangan;
 
-// Massa yang BENAR-BENAR digantung saat kalibrasi
-const float MASSA_ACUAN_G = 1000.0f;
+// =====================================================
+// PARAMETER SAMPLING
+// =====================================================
 
-// Jumlah sampel sesuai prosedur
 const byte SAMPEL_KALIBRASI = 20;
-const byte SAMPEL_UKUR = 5;
+const byte SAMPEL_UKUR      = 5;
 
 // =====================================================
 // TIMEOUT
 // =====================================================
-const unsigned long TIMEOUT_AWAL_MS      = 3000UL;
-const unsigned long TIMEOUT_DATA_MS      = 1000UL;
-const unsigned long WAKTU_STABILISASI_MS = 2000UL;
-const unsigned long WAKTU_COBA_ULANG_MS  = 1000UL;
+
+const unsigned long TIMEOUT_AWAL_MS       = 3000UL;
+const unsigned long TIMEOUT_DATA_MS       = 1000UL;
+const unsigned long WAKTU_STABILISASI_MS  = 2000UL;
+const unsigned long WAKTU_COBA_ULANG_MS   = 1000UL;
 
 // =====================================================
 // INTERVAL PENGUKURAN
 // =====================================================
+
 const unsigned long INTERVAL_UKUR_MS = 500UL;
 
 // =====================================================
 // BATAS KESTABILAN
 // =====================================================
+
 const float BATAS_SPREAD_COUNTS = 1500.0f;
 
 // =====================================================
 // STATE
 // =====================================================
+
 enum Status {
   ST_STABILISASI,
   ST_TARE,
-  ST_TUNGGU_ACUAN,
+  ST_TUNGGU_KALIBRASI,
   ST_KALIBRASI,
   ST_KAL_OK,
   ST_UKUR,
@@ -77,24 +84,34 @@ Status status = ST_STABILISASI;
 // =====================================================
 // TIMER
 // =====================================================
+
 unsigned long waktuStatus = 0;
 unsigned long waktuUkurTerakhir = 0;
 
 // =====================================================
-// VARIABEL KALIBRASI
+// VARIABEL TARE & KALIBRASI
 // =====================================================
 
-// C0 = titik nol / zero point
+// C0 = ADC ketika kondisi tanpa beban
 float titikNol = 0.0f;
 
-// K = faktor kalibrasi dalam counts/gram
+// K = counts per gram
 float faktorKalibrasi = 0.0f;
+
+// Massa yang DIMASUKKAN USER hanya saat kalibrasi
+float massaKalibrasi = 0.0f;
 
 bool sudahTare = false;
 bool sudahKalibrasi = false;
 
 // =====================================================
-// OLED HELPER
+// BUFFER INPUT SERIAL
+// =====================================================
+
+String inputSerial = "";
+
+// =====================================================
+// OLED GENERIC
 // =====================================================
 
 void tampil(
@@ -136,7 +153,7 @@ void tampilTare() {
   display.setTextSize(1);
 
   display.setCursor(0, 0);
-  display.print(F("KALIBRASI HX711"));
+  display.print(F("HX711"));
 
   display.setTextSize(2);
 
@@ -146,16 +163,16 @@ void tampilTare() {
   display.setTextSize(1);
 
   display.setCursor(0, 48);
-  display.print(F("Kait kosong & stabil"));
+  display.print(F("Tanpa beban"));
 
   display.display();
 }
 
 // =====================================================
-// OLED MENUNGGU MASSA ACUAN
+// OLED TUNGGU MASSA KALIBRASI
 // =====================================================
 
-void tampilTungguAcuan() {
+void tampilTungguKalibrasi() {
 
   if (!oledSiap) {
     return;
@@ -167,15 +184,16 @@ void tampilTungguAcuan() {
   display.setTextSize(1);
 
   display.setCursor(0, 0);
-  display.print(F("ZERO OK"));
+  display.print(F("ZERO BERHASIL"));
 
-  display.setTextSize(2);
+  display.setCursor(0, 20);
+  display.print(F("Masukkan massa"));
 
-  display.setCursor(0, 16);
-  display.print(F("Pasang"));
+  display.setCursor(0, 35);
+  display.print(F("kalibrasi via"));
 
-  display.setCursor(0, 38);
-  display.print(F("1000 g"));
+  display.setCursor(0, 50);
+  display.print(F("Serial Monitor"));
 
   display.display();
 }
@@ -196,17 +214,20 @@ void tampilKalibrasi() {
   display.setTextSize(1);
 
   display.setCursor(0, 0);
-  display.print(F("MASSA ACUAN"));
-
-  display.setTextSize(2);
+  display.print(F("KALIBRASI"));
 
   display.setCursor(0, 18);
-  display.print(F("1000 g"));
+  display.print(F("Massa: "));
 
-  display.setTextSize(1);
+  display.print(
+    massaKalibrasi,
+    1
+  );
 
-  display.setCursor(0, 48);
-  display.print(F("Menghitung K..."));
+  display.print(F(" g"));
+
+  display.setCursor(0, 38);
+  display.print(F("Mengambil ADC..."));
 
   display.display();
 }
@@ -221,15 +242,6 @@ void tampilKalibrasiOK() {
     return;
   }
 
-  char teksK[20];
-
-  dtostrf(
-    faktorKalibrasi,
-    1,
-    2,
-    teksK
-  );
-
   display.clearDisplay();
   display.setTextColor(SSD1306_WHITE);
 
@@ -240,16 +252,24 @@ void tampilKalibrasiOK() {
 
   display.setCursor(0, 18);
   display.print(F("K = "));
-  display.print(teksK);
+
+  display.print(
+    faktorKalibrasi,
+    2
+  );
+
+  display.print(
+    F(" c/g")
+  );
 
   display.setCursor(0, 40);
-  display.print(F("Lepas acuan"));
+  display.print(F("Mode ukur"));
 
   display.display();
 }
 
 // =====================================================
-// OLED HASIL MASSA
+// OLED MASSA
 // =====================================================
 
 void tampilMassa(
@@ -315,7 +335,7 @@ void tampilError() {
 }
 
 // =====================================================
-// BACA RATA-RATA RAW + SEBARAN
+// BACA RATA-RATA RAW + SPREAD
 // =====================================================
 
 bool bacaRataRata(
@@ -335,7 +355,6 @@ bool bacaRataRata(
     i++
   ) {
 
-    // Tunggu HX711 siap sebelum setiap pembacaan
     if (
       !timbangan.wait_ready_timeout(
         TIMEOUT_DATA_MS
@@ -345,7 +364,8 @@ bool bacaRataRata(
       return false;
     }
 
-    long nilai = timbangan.read();
+    long nilai =
+      timbangan.read();
 
     if (
       i == 0 ||
@@ -366,18 +386,87 @@ bool bacaRataRata(
     total += nilai;
   }
 
-  // Rata-rata
   hasil =
     total /
     jumlahSampel;
 
-  // Spread = maksimum - minimum
   sebaran =
     (float)(
-      nilaiMaks - nilaiMin
+      nilaiMaks -
+      nilaiMin
     );
 
   return true;
+}
+
+// =====================================================
+// BACA INPUT MASSA DARI SERIAL
+// =====================================================
+
+bool bacaMassaSerial() {
+
+  while (
+    Serial.available() > 0
+  ) {
+
+    char c =
+      Serial.read();
+
+    if (
+      c == '\n' ||
+      c == '\r'
+    ) {
+
+      if (
+        inputSerial.length() == 0
+      ) {
+
+        continue;
+      }
+
+      float nilai =
+        inputSerial.toFloat();
+
+      inputSerial = "";
+
+      if (
+        nilai <= 0.0f
+      ) {
+
+        Serial.println();
+
+        Serial.println(
+          F("Massa tidak valid.")
+        );
+
+        Serial.println(
+          F("Masukkan angka > 0, contoh: 100")
+        );
+
+        return false;
+      }
+
+      massaKalibrasi =
+        nilai;
+
+      return true;
+    }
+
+    if (
+      isDigit(c) ||
+      c == '.' ||
+      c == ','
+    ) {
+
+      if (c == ',') {
+        c = '.';
+      }
+
+      inputSerial += c;
+    }
+  }
+
+  return false;
 }
 
 // =====================================================
@@ -390,7 +479,8 @@ void pindah(
 
   status = baru;
 
-  waktuStatus = millis();
+  waktuStatus =
+    millis();
 
   switch (baru) {
 
@@ -425,7 +515,11 @@ void pindah(
       );
 
       Serial.println(
-        F("Pastikan kait kosong dan stabil.")
+        F("Pastikan load cell tanpa beban.")
+      );
+
+      Serial.println(
+        F("Pastikan mekanik stabil.")
       );
 
       Serial.println(
@@ -439,12 +533,12 @@ void pindah(
       break;
 
     // -------------------------------------------------
-    // MASSA ACUAN
+    // TUNGGU MASSA KALIBRASI
     // -------------------------------------------------
 
-    case ST_TUNGGU_ACUAN:
+    case ST_TUNGGU_KALIBRASI:
 
-      tampilTungguAcuan();
+      tampilTungguKalibrasi();
 
       Serial.println();
       Serial.println(
@@ -452,28 +546,23 @@ void pindah(
       );
 
       Serial.println(
-        F("TAHAP 2 - MASSA ACUAN")
-      );
-
-      Serial.print(
-        F("Pasang massa acuan = ")
-      );
-
-      Serial.print(
-        MASSA_ACUAN_G,
-        1
+        F("TAHAP 2 - KALIBRASI")
       );
 
       Serial.println(
-        F(" g")
+        F("Pasang beban yang nilainya diketahui.")
       );
 
       Serial.println(
-        F("Tunggu stabil.")
+        F("Masukkan massa AKTUAL dalam gram.")
       );
 
       Serial.println(
-        F("Kirim 'c' untuk kalibrasi.")
+        F("Contoh beban 100 g -> ketik: 100")
+      );
+
+      Serial.println(
+        F("Tekan ENTER.")
       );
 
       Serial.println(
@@ -491,15 +580,14 @@ void pindah(
       tampilKalibrasi();
 
       Serial.println();
-
       Serial.println(
-        F("Mengambil C1...")
+        F("Mengambil pembacaan beban...")
       );
 
       break;
 
     // -------------------------------------------------
-    // KALIBRASI BERHASIL
+    // KALIBRASI OK
     // -------------------------------------------------
 
     case ST_KAL_OK:
@@ -516,6 +604,19 @@ void pindah(
       );
 
       Serial.print(
+        F("Massa kalibrasi = ")
+      );
+
+      Serial.print(
+        massaKalibrasi,
+        2
+      );
+
+      Serial.println(
+        F(" g")
+      );
+
+      Serial.print(
         F("K = ")
       );
 
@@ -529,11 +630,11 @@ void pindah(
       );
 
       Serial.println(
-        F("Lepaskan massa acuan.")
+        F("Sekarang tidak ada massa acuan.")
       );
 
       Serial.println(
-        F("Masuk mode pengukuran...")
+        F("Pasang beban apa pun untuk diukur.")
       );
 
       Serial.println(
@@ -558,7 +659,11 @@ void pindah(
       );
 
       Serial.println(
-        F("RAW -> MASSA")
+        F("Beban bebas.")
+      );
+
+      Serial.println(
+        F("Konversi ADC -> gram aktif.")
       );
 
       Serial.println(
@@ -621,7 +726,7 @@ void setup() {
   );
 
   Serial.println(
-    F("Kalibrasi sesuai prosedur")
+    F("KALIBRASI DINAMIS")
   );
 
   Serial.println(
@@ -668,7 +773,7 @@ void setup() {
   );
 
   // ===================================================
-  // MULAI PROSES
+  // MULAI
   // ===================================================
 
   pindah(
@@ -688,7 +793,7 @@ void loop() {
   switch (status) {
 
     // =================================================
-    // STABILISASI HX711
+    // STABILISASI
     // =================================================
 
     case ST_STABILISASI:
@@ -705,7 +810,8 @@ void loop() {
       }
 
       if (
-        millis() - waktuStatus >=
+        millis() -
+        waktuStatus >=
         WAKTU_STABILISASI_MS
       ) {
 
@@ -717,7 +823,7 @@ void loop() {
       break;
 
     // =================================================
-    // TARE / ZERO
+    // TARE
     // =================================================
 
     case ST_TARE:
@@ -737,7 +843,7 @@ void loop() {
           Serial.println();
 
           Serial.println(
-            F("Mengambil pembacaan titik nol...")
+            F("Mengambil titik nol...")
           );
 
           // -------------------------------------------
@@ -758,7 +864,7 @@ void loop() {
           }
 
           // -------------------------------------------
-          // Cek kestabilan
+          // Validasi kestabilan TARE
           // -------------------------------------------
 
           if (
@@ -780,7 +886,11 @@ void loop() {
             );
 
             Serial.println(
-              F("Jaga kait tetap kosong dan stabil, lalu kirim z lagi.")
+              F("Jaga load cell kosong dan stabil.")
+            );
+
+            Serial.println(
+              F("Kirim 'z' untuk mencoba lagi.")
             );
 
             tampil(
@@ -813,16 +923,28 @@ void loop() {
 
           Serial.print(
             titikNol,
-            1
+            2
           );
 
           Serial.println(
             F(" counts")
           );
 
-          // Lanjut menunggu massa acuan
+          Serial.print(
+            F("Spread C0 = ")
+          );
+
+          Serial.print(
+            sebaran,
+            0
+          );
+
+          Serial.println(
+            F(" counts")
+          );
+
           pindah(
-            ST_TUNGGU_ACUAN
+            ST_TUNGGU_KALIBRASI
           );
         }
       }
@@ -830,62 +952,55 @@ void loop() {
       break;
 
     // =================================================
-    // MENUNGGU MASSA ACUAN
+    // MENUNGGU MASSA KALIBRASI
     // =================================================
 
-    case ST_TUNGGU_ACUAN:
+    case ST_TUNGGU_KALIBRASI:
+
+      // ------------------------------------------------
+      // User mengetik massa aktual, contoh:
+      //
+      // 100
+      //
+      // Tidak ada nilai massa hardcoded.
+      // ------------------------------------------------
 
       if (
-        Serial.available() > 0
+        bacaMassaSerial()
       ) {
 
-        char perintah =
-          Serial.read();
+        Serial.println();
 
-        if (
-          perintah == 'c' ||
-          perintah == 'C'
-        ) {
+        Serial.print(
+          F("Massa kalibrasi = ")
+        );
 
-          if (
-            !sudahTare
-          ) {
+        Serial.print(
+          massaKalibrasi,
+          2
+        );
 
-            Serial.println(
-              F("ERROR: lakukan tare terlebih dahulu.")
-            );
+        Serial.println(
+          F(" g")
+        );
 
-            pindah(
-              ST_TARE
-            );
+        Serial.println();
 
-            break;
-          }
+        Serial.println(
+          F("Pastikan beban sudah terpasang.")
+        );
 
-          Serial.println();
+        Serial.println(
+          F("Tunggu beban stabil.")
+        );
 
-          Serial.println(
-            F("Massa acuan dipasang secara manual.")
-          );
+        Serial.println(
+          F("Mengambil data kalibrasi...")
+        );
 
-          Serial.print(
-            F("Pastikan massa acuan = ")
-          );
-
-          Serial.print(
-            MASSA_ACUAN_G,
-            1
-          );
-
-          Serial.println(
-            F(" g.")
-          );
-
-          // Mulai pengambilan C1
-          pindah(
-            ST_KALIBRASI
-          );
-        }
+        pindah(
+          ST_KALIBRASI
+        );
       }
 
       break;
@@ -913,18 +1028,35 @@ void loop() {
         break;
       }
 
-      // Scope case ini sengaja menggunakan { }
-      // agar variabel lokal aman dari case berikutnya.
-
       float c1 =
         rata;
 
       float perubahanCounts =
-        c1 - titikNol;
+        c1 -
+        titikNol;
 
       // -----------------------------------------------
-      // Tampilkan C1
+      // Tampilkan hasil
       // -----------------------------------------------
+
+      Serial.println();
+
+      Serial.println(
+        F("HASIL PEMBACAAN KALIBRASI")
+      );
+
+      Serial.print(
+        F("C0 = ")
+      );
+
+      Serial.print(
+        titikNol,
+        2
+      );
+
+      Serial.println(
+        F(" counts")
+      );
 
       Serial.print(
         F("C1 = ")
@@ -932,7 +1064,7 @@ void loop() {
 
       Serial.print(
         c1,
-        1
+        2
       );
 
       Serial.println(
@@ -945,11 +1077,24 @@ void loop() {
 
       Serial.print(
         perubahanCounts,
-        1
+        2
       );
 
       Serial.println(
         F(" counts")
+      );
+
+      Serial.print(
+        F("Massa aktual = ")
+      );
+
+      Serial.print(
+        massaKalibrasi,
+        2
+      );
+
+      Serial.println(
+        F(" g")
       );
 
       Serial.print(
@@ -966,7 +1111,34 @@ void loop() {
       );
 
       // -----------------------------------------------
-      // Validasi kestabilan
+      // Cek perubahan
+      // -----------------------------------------------
+
+      if (
+        fabs(perubahanCounts) < 1.0f
+      ) {
+
+        Serial.println();
+
+        Serial.println(
+          F("ERROR: Tidak ada perubahan ADC.")
+        );
+
+        Serial.println(
+          F("Pastikan beban benar-benar memberikan gaya.")
+        );
+
+        pindah(
+          ST_TUNGGU_KALIBRASI
+        );
+
+        break;
+      }
+
+      // -----------------------------------------------
+      // Spread hanya warning
+      //
+      // Tidak langsung menggagalkan kalibrasi.
       // -----------------------------------------------
 
       if (
@@ -974,79 +1146,94 @@ void loop() {
         BATAS_SPREAD_COUNTS
       ) {
 
-        Serial.println(
-          F("C1 tidak stabil.")
+        Serial.println();
+
+        Serial.print(
+          F("PERINGATAN: Spread C1 = ")
+        );
+
+        Serial.print(
+          sebaran,
+          0
         );
 
         Serial.println(
-          F("Tunggu beban stabil lalu kirim c lagi.")
+          F(" counts.")
         );
 
-        pindah(
-          ST_TUNGGU_ACUAN
+        Serial.println(
+          F("Kalibrasi tetap dilanjutkan.")
         );
-
-        break;
       }
 
       // -----------------------------------------------
-      // Validasi perubahan
-      // -----------------------------------------------
-
-      if (
-        perubahanCounts == 0.0f
-      ) {
-
-        Serial.println(
-          F("C1 sama dengan C0.")
-        );
-
-        Serial.println(
-          F("Tidak ada perubahan pembacaan.")
-        );
-
-        Serial.println(
-          F("Periksa massa acuan dan dudukan load cell.")
-        );
-
-        pindah(
-          ST_TUNGGU_ACUAN
-        );
-
-        break;
-      }
-
-      // -----------------------------------------------
-      // HITUNG FAKTOR KALIBRASI
+      // HITUNG K
       //
-      // K = (C1 - C0) / MASSA_ACUAN_G
+      // K = Delta ADC / massa aktual
       //
-      // Tanda K dipertahankan.
+      // Contoh:
+      //
+      // Delta ADC = 49242
+      // massa     = 100 g
+      //
+      // K = 492.42 counts/g
       // -----------------------------------------------
 
       faktorKalibrasi =
         perubahanCounts /
-        MASSA_ACUAN_G;
+        massaKalibrasi;
+
+      // -----------------------------------------------
+      // Validasi K
+      // -----------------------------------------------
+
+      if (
+        fabs(faktorKalibrasi) < 0.000001f
+      ) {
+
+        Serial.println();
+
+        Serial.println(
+          F("ERROR: Faktor kalibrasi tidak valid.")
+        );
+
+        pindah(
+          ST_TUNGGU_KALIBRASI
+        );
+
+        break;
+      }
 
       sudahKalibrasi =
         true;
 
       Serial.println();
 
+      Serial.println(
+        F("================================")
+      );
+
+      Serial.println(
+        F("KALIBRASI BERHASIL")
+      );
+
       Serial.print(
-        F("Faktor K = ")
+        F("K = ")
       );
 
       Serial.print(
         faktorKalibrasi,
-        4
+        6
       );
 
       Serial.println(
         F(" counts/g")
       );
 
-      // Kalibrasi selesai
+      Serial.println(
+        F("================================")
+      );
+
       pindah(
         ST_KAL_OK
       );
@@ -1055,28 +1242,25 @@ void loop() {
     }
 
     // =================================================
-    // KALIBRASI BERHASIL
+    // KALIBRASI OK
     // =================================================
 
     case ST_KAL_OK:
 
       if (
-        millis() - waktuStatus >=
+        millis() -
+        waktuStatus >=
         WAKTU_STABILISASI_MS
       ) {
 
         Serial.println();
 
         Serial.println(
-          F("Kalibrasi selesai.")
+          F("Lepaskan beban kalibrasi jika ingin menguji beban lain.")
         );
 
         Serial.println(
-          F("Sistem siap mengukur massa.")
-        );
-
-        Serial.println(
-          F("[CALIBRATION_DONE]")
+          F("Sistem masuk mode pengukuran.")
         );
 
         pindah(
@@ -1092,8 +1276,9 @@ void loop() {
 
     case ST_UKUR: {
 
-      // Scope { } sengaja dipakai karena
-      // ada deklarasi float massaGram di bawah.
+      // -----------------------------------------------
+      // Pastikan sudah dikalibrasi
+      // -----------------------------------------------
 
       if (
         !sudahTare ||
@@ -1112,11 +1297,12 @@ void loop() {
       }
 
       // -----------------------------------------------
-      // Interval pengukuran 500 ms
+      // Interval pengukuran
       // -----------------------------------------------
 
       if (
-        millis() - waktuUkurTerakhir <
+        millis() -
+        waktuUkurTerakhir <
         INTERVAL_UKUR_MS
       ) {
 
@@ -1127,7 +1313,7 @@ void loop() {
         millis();
 
       // -----------------------------------------------
-      // Ambil rata-rata pembacaan
+      // Baca ADC
       // -----------------------------------------------
 
       if (
@@ -1144,14 +1330,18 @@ void loop() {
       }
 
       // -----------------------------------------------
-      // HITUNG MASSA
+      // KONVERSI ADC -> GRAM
       //
-      // m = (C - C0) / K
+      // massa = (ADC - C0) / K
+      //
+      // Tidak ada massa acuan di sini.
+      // Beban boleh berapa pun.
       // -----------------------------------------------
 
       float massaGram =
         (
-          rata - titikNol
+          rata -
+          titikNol
         ) /
         faktorKalibrasi;
 
@@ -1177,8 +1367,17 @@ void loop() {
         1
       );
 
+      Serial.print(
+        F(" g | Spread = ")
+      );
+
+      Serial.print(
+        sebaran,
+        0
+      );
+
       Serial.println(
-        F(" g")
+        F(" counts")
       );
 
       // -----------------------------------------------
@@ -1199,7 +1398,8 @@ void loop() {
     case ST_ERROR:
 
       if (
-        millis() - waktuStatus >=
+        millis() -
+        waktuStatus >=
         WAKTU_COBA_ULANG_MS
       ) {
 
@@ -1217,12 +1417,8 @@ void loop() {
           );
 
           Serial.println(
-            F("Mengulang proses kalibrasi.")
+            F("Mengulang proses.")
           );
-
-          // -------------------------------------------
-          // Reset status kalibrasi
-          // -------------------------------------------
 
           sudahTare =
             false;
@@ -1236,7 +1432,12 @@ void loop() {
           faktorKalibrasi =
             0.0f;
 
-          // Mulai ulang
+          massaKalibrasi =
+            0.0f;
+
+          inputSerial =
+            "";
+
           pindah(
             ST_STABILISASI
           );

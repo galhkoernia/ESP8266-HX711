@@ -1,429 +1,322 @@
-from pathlib import Path
-
-import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
+
+from analysis.config import (
+    RAW_DIR,
+    PROCESSED_DIR,
+    TABLES_DIR,
+    FIGURES_DIR,
+    REFERENCE_MASS,
+    REQUIRED_COLUMNS,
+    MIN_VALID_ROWS,
+)
+
+from analysis.preprocessing import (
+    check_columns,
+    clean_numeric_columns,
+    remove_invalid_rows,
+    detect_outliers_iqr,
+)
+
+from analysis.statistics import (
+    calculate_statistics,
+    calculate_error,
+    summarize_error,
+)
+
+from analysis.precision import calculate_precision
+
+from analysis.repeatability import calculate_repeatability
+
+from analysis.calibration import calculate_calibration
+
+from analysis.accuracy import calculate_accuracy_metrics
+
+from analysis.visualization import create_calibration_figures
 
 
-BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR / "data"
-RESULTS_DIR = BASE_DIR / "results"
-
-LOADS = [1, 2, 3, 4, 5]
+def get_experiment_name(file_path):
+    """Ambil nama eksperimen dari nama file."""
+    return file_path.stem.lower()
 
 
-def load_data(load_kg):
-    file_path = DATA_DIR / f"{load_kg}kg" / "load_cell_data.csv"
+def print_basic_summary(name, df, reference_mass):
+    """Tampilkan ringkasan data."""
+    measured = df["mass_g"]
 
-    if not file_path.exists():
-        raise FileNotFoundError(
-            f"Data {load_kg} kg tidak ditemukan: {file_path}"
-        )
+    print(f"\n{'=' * 60}")
+    print(f"Eksperimen : {name}")
+    print(f"Referensi  : {reference_mass:.1f} g")
+    print(f"Jumlah data: {len(df)}")
 
-    df = pd.read_csv(file_path, skip_blank_lines=False)
-    raw_samples = len(df)
+    print("\nStatistik massa:")
+    print(f"  Mean     : {measured.mean():.3f} g")
+    print(f"  Std      : {measured.std():.3f} g")
+    print(f"  Minimum  : {measured.min():.3f} g")
+    print(f"  Maximum  : {measured.max():.3f} g")
+    print(f"  Median   : {measured.median():.3f} g")
 
-    required_columns = ["timestamp_ms", "weight_g"]
 
-    for column in required_columns:
-        if column not in df.columns:
-            raise ValueError(
-                f"Kolom '{column}' tidak ditemukan pada {file_path}"
-            )
+def analyze_file(file_path):
+    name = get_experiment_name(file_path)
 
-    df["timestamp_ms"] = pd.to_numeric(
-        df["timestamp_ms"], errors="coerce"
+    if name not in REFERENCE_MASS:
+        print(f"[SKIP] Referensi tidak ditemukan: {file_path.name}")
+        return None
+
+    reference_mass = REFERENCE_MASS[name]
+
+    print(f"\nMembaca: {file_path.name}")
+
+    df = pd.read_csv(file_path)
+
+    # Cek struktur CSV
+    check_columns(df, REQUIRED_COLUMNS)
+
+    raw_rows = len(df)
+
+    # Pastikan kolom angka benar
+    df = clean_numeric_columns(df)
+
+    # Buang hanya baris yang tidak bisa dibaca
+    df, invalid_rows = remove_invalid_rows(df)
+
+    if len(df) < MIN_VALID_ROWS:
+        print("[SKIP] Data terlalu sedikit untuk dianalisis.")
+        return None
+
+    # Tandai outlier, belum dihapus
+    df, outlier_info = detect_outliers_iqr(df, "mass_g")
+
+    # Hitung statistik dasar
+    stats = calculate_statistics(df)
+
+    # Hitung error terhadap referensi
+    df = calculate_error(df, reference_mass)
+
+    # Ringkas hasil error
+    error_summary = summarize_error(df)
+
+    # Hitung precision
+    precision = calculate_precision(df)
+
+    # Hitung repeatability
+    repeatability = calculate_repeatability(df)
+
+    outlier_count = int(df["is_outlier"].sum())
+
+    print_basic_summary(
+        name,
+        df,
+        reference_mass,
     )
-    df["weight_g"] = pd.to_numeric(
-        df["weight_g"], errors="coerce"
+
+    print("\nAudit data:")
+    print(f"  Data awal        : {raw_rows}")
+    print(f"  Data valid       : {len(df)}")
+    print(f"  Data tidak valid : {invalid_rows}")
+    print(f"  Outlier          : {outlier_count}")
+
+    print("\nBatas outlier IQR:")
+    print(f"  Batas bawah : {outlier_info['lower_limit']:.3f} g")
+    print(f"  Batas atas  : {outlier_info['upper_limit']:.3f} g")
+
+    print("\nPrecision:")
+    print(f"  Mean : {precision['mean_g']:.3f} g")
+    print(f"  SD   : {precision['std_g']:.3f} g")
+    print(f"  CV   : {precision['cv_percent']:.3f} %")
+
+    print("\nRepeatability:")
+    print(
+        f"  Mean : {repeatability['repeatability_mean_g']:.3f} g"
+    )
+    print(
+        f"  SD   : {repeatability['repeatability_std_g']:.3f} g"
+    )
+    print(
+        f"  CV   : {repeatability['repeatability_cv_percent']:.3f} %"
     )
 
-    valid_rows = (
-        df["timestamp_ms"].notna()
-        & df["weight_g"].notna()
-        & np.isfinite(df["timestamp_ms"])
-        & np.isfinite(df["weight_g"])
-    )
-    df = (
-        df.loc[valid_rows]
-        .sort_values("timestamp_ms")
-        .reset_index(drop=True)
-    )
+    # Simpan hasil audit
+    output_file = PROCESSED_DIR / f"{name}_audit.csv"
+    df.to_csv(output_file, index=False)
 
-    if df.empty:
-        raise ValueError(
-            f"Tidak ada data valid pada {file_path}"
-        )
+    return {
+        "experiment": name,
+        "reference_mass": reference_mass,
+        "raw_rows": raw_rows,
+        "valid_rows": len(df),
+        "invalid_rows": invalid_rows,
+        "outliers": outlier_count,
 
-    # Waktu dimulai dari 0 detik
-    df["time_s"] = (
-        df["timestamp_ms"] - df["timestamp_ms"].iloc[0]
-    ) / 1000
+        "mean_g": stats["mean_g"],
+        "std_g": stats["std_g"],
+        "min_g": stats["min_g"],
+        "max_g": stats["max_g"],
+        "median_g": stats["median_g"],
 
-    return df, raw_samples
+        "mean_error_g": error_summary["mean_error_g"],
+        "mae_g": error_summary["mae_g"],
+        "max_absolute_error_g": error_summary["max_absolute_error_g"],
+        "mean_error_percent": error_summary["mean_error_percent"],
+        "max_error_percent": error_summary["max_error_percent"],
 
-
-def analyze_data(df, reference_kg, raw_samples):
-    reference_g = reference_kg * 1000
-
-    weight = df["weight_g"]
-
-    interval_s = df["timestamp_ms"].diff().dropna() / 1000
-    mean_interval_s = interval_s.mean()
-
-    df["reference_g"] = reference_g
-    df["error_g"] = weight - reference_g
-    df["absolute_error_g"] = df["error_g"].abs()
-
-    df["relative_error_percent"] = (
-        df["absolute_error_g"] / reference_g
-    ) * 100
-
-    result = {
-        "reference_kg": reference_kg,
-        "reference_g": reference_g,
-
-        "raw_samples": raw_samples,
-        "samples": len(df),
-        "valid_samples": len(df),
-        "duration_s": df["time_s"].iloc[-1],
-
-        "mean_interval_s": mean_interval_s,
-        "sampling_frequency_hz": (
-            1 / mean_interval_s
-            if mean_interval_s > 0
-            else np.nan
-        ),
-
-        "mean_g": weight.mean(),
-        "median_g": weight.median(),
-        "min_g": weight.min(),
-        "max_g": weight.max(),
-        "range_g": weight.max() - weight.min(),
-
-        "std_g": weight.std(),
-        "cv_percent": (
-            weight.std() / abs(weight.mean()) * 100
-            if weight.mean() != 0
-            else np.nan
-        ),
-
-        "negative_count": (weight < 0).sum(),
-        "negative_percent": (weight < 0).mean() * 100,
-
-        "mean_error_g": df["error_g"].mean(),
-        "mean_absolute_error_g": (
-            df["absolute_error_g"].mean()
-        ),
-        "max_absolute_error_g": (
-            df["absolute_error_g"].max()
-        ),
-
-        "mean_relative_error_percent": (
-            df["relative_error_percent"].mean()
-        ),
-        "max_relative_error_percent": (
-            df["relative_error_percent"].max()
-        ),
+        "cv_percent": precision["cv_percent"],
     }
-
-    return df, result
-
-
-def save_load_results(df, result, load_kg):
-    output_dir = RESULTS_DIR / f"{load_kg}kg"
-    plot_dir = output_dir / "plots"
-
-    plot_dir.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    # Simpan data hasil olahan, bukan data mentah
-    df.to_csv(
-        output_dir / "processed_data.csv",
-        index=False
-    )
-
-    pd.DataFrame([result]).to_csv(
-        output_dir / "statistics.csv",
-        index=False
-    )
-
-    # 1. Pembacaan terhadap waktu
-    plt.figure(figsize=(10, 5))
-
-    plt.plot(
-        df["time_s"],
-        df["weight_g"],
-        linewidth=1
-    )
-
-    plt.axhline(
-        result["reference_g"],
-        linestyle="--",
-        label=f"Reference {result['reference_g']:.0f} g"
-    )
-
-    plt.xlabel("Time (s)")
-    plt.ylabel("Weight (g)")
-    plt.title(f"Load Cell Measurement - {load_kg} kg")
-    plt.grid(alpha=0.25)
-    plt.legend()
-    plt.tight_layout()
-
-    plt.savefig(
-        plot_dir / "weight_vs_time.png",
-        dpi=160
-    )
-
-    plt.close()
-
-    # 2. Distribusi pembacaan
-    plt.figure(figsize=(8, 5))
-
-    plt.hist(
-        df["weight_g"],
-        bins="auto"
-    )
-
-    plt.axvline(
-        result["reference_g"],
-        linestyle="--",
-        label=f"Reference {result['reference_g']:.0f} g"
-    )
-
-    plt.xlabel("Weight (g)")
-    plt.ylabel("Frequency")
-    plt.title(f"Weight Distribution - {load_kg} kg")
-    plt.grid(alpha=0.25)
-    plt.legend()
-    plt.tight_layout()
-
-    plt.savefig(
-        plot_dir / "weight_distribution.png",
-        dpi=160
-    )
-
-    plt.close()
-
-    # 3. Error terhadap waktu
-    plt.figure(figsize=(10, 5))
-
-    plt.plot(
-        df["time_s"],
-        df["error_g"],
-        linewidth=1
-    )
-
-    plt.axhline(
-        0,
-        linestyle="--"
-    )
-
-    plt.xlabel("Time (s)")
-    plt.ylabel("Error (g)")
-    plt.title(f"Measurement Error - {load_kg} kg")
-    plt.grid(alpha=0.25)
-    plt.tight_layout()
-
-    plt.savefig(
-        plot_dir / "error_vs_time.png",
-        dpi=160
-    )
-
-    plt.close()
-
-    # 4. Boxplot
-    plt.figure(figsize=(6, 5))
-
-    plt.boxplot(
-        df["weight_g"]
-    )
-
-    plt.axhline(
-        result["reference_g"],
-        linestyle="--",
-        label=f"Reference {result['reference_g']:.0f} g"
-    )
-
-    plt.ylabel("Weight (g)")
-    plt.title(f"Measurement Distribution - {load_kg} kg")
-    plt.grid(
-        axis="y",
-        alpha=0.25
-    )
-    plt.legend()
-    plt.tight_layout()
-
-    plt.savefig(
-        plot_dir / "boxplot.png",
-        dpi=160
-    )
-
-    plt.close()
-
-
-def save_comparison(results):
-    comparison_dir = RESULTS_DIR / "comparison"
-    comparison_dir.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    df = pd.DataFrame(results)
-
-    df.to_csv(
-        comparison_dir / "load_comparison.csv",
-        index=False
-    )
-
-    # Reference vs rata-rata hasil pengukuran
-    plt.figure(figsize=(9, 5))
-
-    plt.plot(
-        df["reference_g"],
-        df["mean_g"],
-        marker="o",
-        label="Measured mean"
-    )
-
-    plt.plot(
-        df["reference_g"],
-        df["reference_g"],
-        linestyle="--",
-        label="Ideal"
-    )
-
-    plt.xlabel("Reference Load (g)")
-    plt.ylabel("Measured Weight (g)")
-    plt.title("Reference Load vs Mean Measurement")
-    plt.grid(alpha=0.25)
-    plt.legend()
-    plt.tight_layout()
-
-    plt.savefig(
-        comparison_dir / "reference_vs_measured.png",
-        dpi=160
-    )
-
-    plt.close()
-
-    # Error tiap beban
-    plt.figure(figsize=(9, 5))
-
-    plt.plot(
-        df["reference_g"],
-        df["mean_absolute_error_g"],
-        marker="o"
-    )
-
-    plt.xlabel("Reference Load (g)")
-    plt.ylabel("Mean Absolute Error (g)")
-    plt.title("Mean Absolute Error by Load")
-    plt.grid(alpha=0.25)
-    plt.tight_layout()
-
-    plt.savefig(
-        comparison_dir / "absolute_error_by_load.png",
-        dpi=160
-    )
-
-    plt.close()
-
-    # Variasi pembacaan tiap beban
-    plt.figure(figsize=(9, 5))
-
-    plt.plot(
-        df["reference_g"],
-        df["std_g"],
-        marker="o"
-    )
-
-    plt.xlabel("Reference Load (g)")
-    plt.ylabel("Standard Deviation (g)")
-    plt.title("Measurement Variation by Load")
-    plt.grid(alpha=0.25)
-    plt.tight_layout()
-
-    plt.savefig(
-        comparison_dir / "standard_deviation_by_load.png",
-        dpi=160
-    )
-
-    plt.close()
-
-    # Error relatif
-    plt.figure(figsize=(9, 5))
-
-    plt.plot(
-        df["reference_g"],
-        df["mean_relative_error_percent"],
-        marker="o"
-    )
-
-    plt.xlabel("Reference Load (g)")
-    plt.ylabel("Mean Relative Error (%)")
-    plt.title("Relative Error by Load")
-    plt.grid(alpha=0.25)
-    plt.tight_layout()
-
-    plt.savefig(
-        comparison_dir / "relative_error_by_load.png",
-        dpi=160
-    )
-
-    plt.close()
 
 
 def main():
-    print("\nHX711 LOAD CELL EXPERIMENT")
-    print("=" * 40)
+    PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+    TABLES_DIR.mkdir(parents=True, exist_ok=True)
+
+    files = sorted(RAW_DIR.glob("*.csv"))
+
+    if not files:
+        print("Tidak ada file CSV di data/raw/")
+        return
 
     results = []
 
-    for load_kg in LOADS:
-        print(f"\nProcessing {load_kg} kg...")
+    print("HX711 LOAD CELL - DATA AUDIT")
+    print("=" * 60)
 
-        df, raw_samples = load_data(load_kg)
+    for file_path in files:
+        result = analyze_file(file_path)
 
-        df, result = analyze_data(
-            df,
-            load_kg,
-            raw_samples
-        )
+        if result is not None:
+            results.append(result)
 
-        save_load_results(
-            df,
-            result,
-            load_kg
-        )
+    if not results:
+        print("\nTidak ada data yang berhasil dianalisis.")
+        return
 
-        results.append(result)
+    summary_df = pd.DataFrame(results)
 
-        print(
-            f"  Raw/valid: "
-            f"{result['raw_samples']}/{result['valid_samples']}"
-        )
+    accuracy = calculate_accuracy_metrics(summary_df)
+    calibration = calculate_calibration(accuracy["table"])
+    figure_files = create_calibration_figures(
+        calibration["table"],
+        FIGURES_DIR,
+    )
 
-        print(
-            f"  Mean    : {result['mean_g']:.2f} g"
-        )
+    print("\n" + "=" * 60)
+    print("ERROR DAN AKURASI")
+    print("=" * 60)
+    print(f"Bias              : {accuracy['bias_g']:.3f} g")
+    print(f"MAE               : {accuracy['mae_g']:.3f} g")
+    print(f"RMSE              : {accuracy['rmse_g']:.3f} g")
+    print(f"Mean error        : {accuracy['mean_error_percent']:.3f} %")
+    print(f"Maximum error     : {accuracy['max_error_percent']:.3f} %")
 
-        print(
-            f"  Std     : {result['std_g']:.2f} g"
-        )
-
-        print(
-            f"  MAE     : "
-            f"{result['mean_absolute_error_g']:.2f} g"
-        )
-
-    save_comparison(results)
-
-    print("\nAnalysis selesai.")
+    print("\n" + "=" * 60)
+    print("KALIBRASI DAN LINEARITAS")
+    print("=" * 60)
     print(
-        f"Hasil tersimpan di: {RESULTS_DIR}"
+        f"Persamaan : y = {calibration['slope']:.6f}x "
+        f"+ {calibration['intercept']:.6f}"
+    )
+    print(f"Slope     : {calibration['slope']:.6f}")
+    print(f"Intercept : {calibration['intercept']:.6f} g")
+    print(f"R²        : {calibration['r_squared']:.6f}")
+
+    print("\nPersamaan koreksi:")
+    print(
+        f"x = (y - {calibration['intercept']:.6f}) "
+        f"/ {calibration['slope']:.6f}"
+    )
+
+    print("\nHasil setelah koreksi:")
+    print(f"MAE       : {calibration['mae_corrected_g']:.3f} g")
+    print(f"RMSE      : {calibration['rmse_corrected_g']:.3f} g")
+    print(
+        "Max error : "
+        f"{calibration['max_corrected_error_percent']:.3f} %"
+    )
+
+    print("\nHASIL SETELAH KOREKSI KALIBRASI")
+    print(f"Bias      : {calibration['bias_corrected_g']:.3f} g")
+    print(f"MAE       : {calibration['mae_corrected_g']:.3f} g")
+    print(f"RMSE      : {calibration['rmse_corrected_g']:.3f} g")
+    print(
+        f"Max error : "
+        f"{calibration['max_corrected_error_percent']:.3f} %"
+    )
+
+    # Simpan hasil kalibrasi per beban
+    calibration_table = calibration["table"]
+
+    calibration_table.to_csv(
+        TABLES_DIR / "calibration_results.csv",
+        index=False,
+    )
+
+    comparison_df = calibration_table[
+        [
+            "reference_mass",
+            "mean_g",
+            "error_g",
+            "error_percent",
+            "corrected_mass_g",
+            "corrected_error_g",
+            "corrected_error_percent",
+        ]
+    ].copy()
+
+    comparison_df = comparison_df.rename(
+        columns={
+            "reference_mass": "reference_g",
+            "mean_g": "raw_mean_g",
+            "error_g": "raw_error_g",
+            "error_percent": "raw_error_percent",
+        }
+    )
+
+    comparison_file = TABLES_DIR / "calibration_comparison.csv"
+    comparison_df.to_csv(comparison_file, index=False)
+
+    accuracy["table"].to_csv(
+        TABLES_DIR / "accuracy_results.csv",
+        index=False,
+    )
+
+    print("\nPERBANDINGAN PER BEBAN")
+    print(
+        calibration_table[
+            [
+                "reference_mass",
+                "mean_g",
+                "corrected_mass_g",
+                "corrected_error_g",
+                "corrected_error_percent",
+            ]
+        ].to_string(index=False)
+    )
+
+    print("\nFile hasil:")
+    print(TABLES_DIR / "calibration_results.csv")
+    print(comparison_file)
+    print("\nGrafik:")
+    for figure_file in figure_files:
+        print(figure_file)
+
+    summary_file = TABLES_DIR / "data_audit_summary.csv"
+    summary_df.to_csv(summary_file, index=False)
+
+    print(f"\n{'=' * 60}")
+    print("AUDIT SELESAI")
+    print(f"Hasil ringkasan: {summary_file}")
+
+    print("\nRingkasan:")
+    print(
+        summary_df[
+            [
+                "experiment",
+                "reference_mass",
+                "valid_rows",
+                "outliers",
+                "mean_g",
+                "std_g",
+            ]
+        ].to_string(index=False)
     )
 
 

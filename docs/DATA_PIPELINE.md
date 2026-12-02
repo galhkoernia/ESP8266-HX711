@@ -61,49 +61,72 @@ python tools\analyze_data.py --input data\raw_data.csv
 
 ## 5. Experiment Dataset
 
-Setelah eksperimen dilakukan, pengguna menentukan label dataset berdasarkan
-kondisi yang benar-benar dipasang. Contoh untuk beban 1 kg:
+Analisis membaca tiga wadah dataset netral:
 
 ```text
-Eksperimen dengan beban 1 kg
-    ↓
-hasil acquisition terkalibrasi dari firmware
-    ↓
-dataset dipilih dan disiapkan untuk eksperimen 1 kg
-    ↓
-analysis/data/1kg/load_cell_data.csv
+analysis/data/
+├── beban_1/load_cell_data.csv
+├── beban_2/load_cell_data.csv
+└── beban_3/load_cell_data.csv
 ```
 
-Langkah yang sama berlaku untuk 2 kg, 3 kg, 4 kg, dan 5 kg, dengan data
-ditempatkan masing-masing ke `analysis/data/2kg/`,
-`analysis/data/3kg/`, `analysis/data/4kg/`, atau `analysis/data/5kg/`.
+Setiap file berisi `timestamp_ms`, `weight_g`, dan `raw` bila tersedia.
+`beban_1` sampai `beban_3` hanya ID/urutan dataset, bukan label massa. Untuk
+kompatibilitas dengan data yang sudah ada, jika folder netral belum tersedia,
+skrip memakai `analysis/data/1kg`, `2kg`, dan `3kg` sebagai sumber urutan
+tersebut. Nama folder lama tidak dipakai sebagai nilai referensi atau target.
+Sumber dibaca saja dan tidak dipindahkan/ditimpa.
 
-Label berasal dari kondisi eksperimen, bukan dari nilai, rentang, atau mean
-RAW. Kolom `mass_g` dalam CSV recorder sudah dihitung firmware; kolom `raw`
-tetap berupa counts. File input untuk analisis lanjutan wajib memiliki kolom
-`timestamp_ms,weight_g`. Tidak ada skrip di repository ini yang mengonversi
-format CSV recorder ke format tersebut atau menyalin dan mengategorikan
-dataset secara otomatis.
+## 6. Cleaning and Steady-State Selection
 
-## 6. Advanced Analysis
+`analysis/clean_data.py` memvalidasi timestamp/berat finite, mengurutkan
+timestamp, membuang timestamp duplikat, lalu membagi sesi saat gap melebihi
+nilai terbesar dari 30 detik atau 10 kali interval sampling median.
 
-`analysis/analyze_experiment.py` membaca
-`analysis/data/<1kg..5kg>/load_cell_data.csv`. Script menggunakan daftar beban
-tetap 1 sampai 5 kg dan tidak menerima argumen CLI. Setiap dataset harus ada
-dan memiliki kolom `timestamp_ms` serta `weight_g`; baris yang tidak valid
-diabaikan saat perhitungan.
+Untuk tiap sesi, detektor memakai rolling window berpusat 15 sampel dan
+menghitung mean, median, standard deviation, MAD, perubahan absolut antar
+sampel, dan perubahan rolling median ant-window. Noise floor dihitung dari
+persentil ke-20 perubahan absolut dalam sesi. Sinyal ditandai stabil jika
+dispersion di bawah empat kali noise floor, perubahan antar-sampel di bawah
+tiga kali noise floor per interval, dan perubahan rolling median di bawah
+delapan kali noise floor dibagi akar ukuran window. Run yang memenuhi syarat
+harus berlangsung sekurangnya 10 detik. Angka ini menguji kestabilan relatif
+sinyal, tidak memakai massa referensi.
 
-Untuk setiap dataset, script menghitung durasi dan interval sampling, mean,
-median, minimum, maksimum, range, standar deviasi, CV, jumlah/persentase nilai
-negatif, serta error dan error relatif terhadap nilai referensi kategori.
-Script menghasilkan data terolah, statistik, dan visualisasi. Untuk
-perbandingan antar kategori, script membuat tabel CSV dan grafik pembacaan
-rata-rata terhadap referensi, MAE, standar deviasi, dan error relatif.
+Hampel-style outlier flag menggunakan median/MAD lokal dan ambang 8 skala
+robust; outlier tidak dihapus dari file diagnostik dan secara default tidak
+masuk subset final. Gunakan `--keep-outliers` untuk menyertakannya. Tidak ada
+nilai `weight_g` yang diganti atau dihaluskan.
+
+## 7. Statistical Analysis and Results
+
+`analysis/analyze_experiment.py` menjalankan cleaning dan menghitung statistik
+sebelum pemilihan (valid/unik) serta setelah pemilihan steady-state: mean,
+median, minimum, maksimum, range, standar deviasi, CV, interval sampling,
+frekuensi sampling, dan jumlah data. Tidak ada nilai referensi yang
+disimpulkan dari nama folder, sehingga tidak ada MAE/error absolut/relatif.
+
+Setiap folder `analysis/results/beban_<n>/` berisi:
+
+- `processed_data.csv`: semua baris valid unik dengan kolom diagnostik dan
+  nilai sensor asli;
+- `cleaning_summary.csv` dan `statistics.csv`: hitungan raw, invalid,
+  duplicate, outlier, transient, steady-state, final serta statistik sebelum
+  dan sesudah pemilihan;
+- `session_summary.csv` dan `selected_segments.csv`: sesi/segmen, timestamp,
+  durasi, jumlah baris, serta ringkasan sinyal;
+- `plots/`: raw weight/time, mask steady-state, selected data/time, rolling
+  standard deviation, histogram, dan boxplot.
+
+`analysis/results/comparison/load_comparison.csv` dan grafik perbandingan
+menyajikan statistik dataset tanpa interpretasi massa.
 
 ## 7. Results
 
 ```text
-analysis/data/
+analysis/data/beban_1 ... beban_3
+      ↓
+analysis/clean_data.py
       ↓
 analysis/analyze_experiment.py
       ↓
@@ -112,11 +135,9 @@ analysis/results/
 analysis/results/comparison/
 ```
 
-Untuk tiap kategori, script menyimpan `processed_data.csv`,
-`statistics.csv`, dan empat plot di `analysis/results/<kategori>/plots/`.
-Perbandingan disimpan di `analysis/results/comparison/load_comparison.csv`
-beserta empat plot PNG. Input eksperimen tidak ditimpa. Hasil ditulis ulang
-pada lokasi output yang sama ketika analisis dijalankan kembali.
+Hanya output `beban_1`, `beban_2`, `beban_3`, dan `comparison` yang dibuat
+atau diperbarui. Input eksperimen tidak ditimpa. Hasil ditulis ulang pada
+lokasi output yang sama ketika analisis dijalankan kembali.
 
 ## 8. Separation of Responsibilities
 
@@ -125,6 +146,7 @@ pada lokasi output yang sama ketika analisis dijalankan kembali.
 | ESP8266 firmware | Membaca HX711 dan mengirim pembacaan RAW/massa melalui Serial. |
 | `tools/record_serial.py` | Acquisition: menunggu kalibrasi, parsing RAW/massa, timestamp, dan recording ke CSV. |
 | `tools/analyze_data.py` | Inspeksi, validasi, dan statistik dasar yang dicetak ke terminal. |
-| `analysis/data/1kg` ... `5kg` | Dataset eksperimen yang dipilih dan diberi label secara sadar oleh pengguna. |
-| `analysis/analyze_experiment.py` | Analisis lanjutan dan perbandingan dataset eksperimen dalam format gram. |
+| `analysis/data/beban_1` ... `beban_3` | Wadah dataset berurutan; nama tidak menyatakan massa. |
+| `analysis/clean_data.py` | Validasi, session detection, steady-state/outlier flags, processed data, dan diagnostik. |
+| `analysis/analyze_experiment.py` | Statistik sebelum/sesudah cleaning dan perbandingan tanpa massa referensi. |
 | `analysis/results/` | CSV statistik/terolah dan plot yang dihasilkan analisis lanjutan. |

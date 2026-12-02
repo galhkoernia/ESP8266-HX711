@@ -13,11 +13,13 @@ DEFAULT_OUTPUT = (
     Path(__file__).resolve().parent.parent / "data" / "raw_data_v2.csv"
 )
 CSV_FIELDS = ["timestamp_ms", "raw", "weight_g"]
-CALIBRATION_MARKER = "[CALIBRATION_DONE]"
+CALIBRATION_SUCCESS_TEXT = "KALIBRASI BERHASIL"
 MEASUREMENT_PATTERN = re.compile(
     r"^ADC\s*=\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
     r"\s*counts\s*\|\s*Massa\s*=\s*"
-    r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*g$",
+    r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*g"
+    r"(?:\s*\|\s*Spread\s*=\s*"
+    r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*counts)?$",
     re.IGNORECASE,
 )
 
@@ -63,17 +65,29 @@ def forward_commands(ser):
         command = command.strip().lower()
         if not command:
             continue
-        if command not in ("z", "c"):
-            print("[INPUT] Perintah yang diterima hanya z atau c.")
+        if command == "z":
+            payload = b"z"
+            message = "[TX] z dikirim ke ESP8266."
+        elif re.fullmatch(r"(?:\d+(?:[.,]\d*)?|[.,]\d+)", command):
+            mass_g = float(command.replace(",", "."))
+            if not math.isfinite(mass_g) or mass_g <= 0:
+                print("[INPUT] Massa kalibrasi harus lebih besar dari 0 gram.")
+                continue
+            payload = (command.replace(",", ".") + "\n").encode("ascii")
+            message = (
+                f"[TX] Massa kalibrasi {mass_g:g} g dikirim ke ESP8266."
+            )
+        else:
+            print("[INPUT] Masukkan z untuk tare atau massa gram, contoh: 100.")
             continue
 
         try:
-            ser.write(command.encode("ascii"))
+            ser.write(payload)
         except (serial.SerialException, OSError) as error:
             print(f"[SERIAL ERROR] Gagal mengirim perintah: {error}")
             return
 
-        print(f"[TX] Perintah {command} dikirim ke ESP8266.")
+        print(message)
 
 
 def validate_output_header(output_file):
@@ -124,7 +138,10 @@ def main():
                 csv_file.flush()
 
             print("[WAIT] Menunggu kalibrasi ESP8266...")
-            print("[INPUT] Ketik z lalu Enter untuk tare, c lalu Enter untuk kalibrasi.")
+            print(
+                "[INPUT] Ketik z untuk tare, lalu masukkan massa kalibrasi "
+                "aktual dalam gram, contoh: 100."
+            )
             time.sleep(2)
             threading.Thread(
                 target=forward_commands,
@@ -145,14 +162,14 @@ def main():
                         continue
 
                     line = raw_line.decode("utf-8", errors="replace").strip()
-                    if not recording and line == CALIBRATION_MARKER:
-                        recording = True
-                        print("[CALIBRATED] Kalibrasi selesai.")
-                        print("[RECORDING] Mulai merekam data...")
-                        continue
-
                     if not recording:
-                        continue
+                        if line.casefold() != CALIBRATION_SUCCESS_TEXT.casefold():
+                            continue
+                        recording = True
+                        print(
+                            "[CALIBRATED] Firmware melaporkan kalibrasi berhasil."
+                        )
+                        print("[RECORDING] Mulai merekam data...")
 
                     measurement = parse_measurement_line(line)
                     if measurement is None:
@@ -163,8 +180,8 @@ def main():
                     writer.writerow(
                         [
                             int(time.time() * 1000),
-                            f"{raw_value:.1f}",
-                            f"{mass_g:.1f}",
+                            raw_value,
+                            mass_g,
                         ]
                     )
                     csv_file.flush()
