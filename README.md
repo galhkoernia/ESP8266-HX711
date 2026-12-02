@@ -519,13 +519,13 @@ Dengan demikian, hasil pengujian berikutnya dapat digunakan untuk menentukan apa
 
 ## Anggota Kelompok
 
-| Nama | NIM |
-|---|---|
-| Nur Faizah Fidaroaini | 23030224110 |
-| Pinky Vastya Audy Marcheilla | 23030224123 |
-| Maura Aqila Salsabila | 23030224004 |
-| Liliana Sastrawati | 23030224107 |
-| Galuh Kurnia Pratama | 23030224105 |
+| Nama | NIM | Kelas | Rumpun Bidang Keahlian |
+|---|---|---|---|
+| Nur Faizah Fidaroaini | 23030224110 | Fisika B_2023 | Instrumentasi |
+| Pinky Vastya Audy Marcheilla | 23030224123 | Fisika B_2023 | Instrumentasi |
+| Maura Aqila Salsabila | 23030224004 | Fisika B_2023 | Instrumentasi |
+| Liliana Sastrawati | 23030224107 | Fisika B_2023 | Instrumentasi |
+| Galuh Kurnia Pratama | 23030224105 | Fisika B_2023 | Instrumentasi |
 
 ## Catatan Akhir
 
