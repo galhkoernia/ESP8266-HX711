@@ -1,6 +1,6 @@
 # HX711 Load Cell Data Analysis
 
-## Wiring Preview
+## Preview Loadcell HX711
 
 <p align="center">
   <img src="docs/esp8266-wiring-loadcell-5v.png" alt="Wiring Preview" width="100%">
