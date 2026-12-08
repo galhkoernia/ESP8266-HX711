@@ -41,8 +41,41 @@ HX711 timbangan;
 // PARAMETER SAMPLING
 // =====================================================
 
+// Jumlah sampel untuk TARE dan KALIBRASI.
+// Bagian ini tetap menggunakan averaging biasa,
+// bukan moving average pengukuran.
 const byte SAMPEL_KALIBRASI = 20;
-const byte SAMPEL_UKUR      = 5;
+
+// =====================================================
+// TRUE MOVING AVERAGE
+// =====================================================
+
+// UBAH NILAI INI UNTUK EKSPERIMEN:
+//
+// N = 1  -> tanpa smoothing efektif
+// N = 10 -> smoothing sedang
+// N = 50 -> smoothing kuat
+//
+// Untuk eksperimen kalian:
+// 1. Jalankan dengan N = 1
+// 2. Jalankan dengan N = 10
+// 3. Jalankan dengan N = 50
+//
+// Jangan ubah bagian lain ketika membandingkan hasil.
+const byte MOVING_AVERAGE_N = 10;
+
+// Kapasitas maksimum buffer.
+// Dibuat 50 karena eksperimen menggunakan N maksimum = 50.
+const byte MOVING_AVERAGE_MAX_N = 50;
+
+// Validasi nilai N saat compile.
+#if MOVING_AVERAGE_N < 1
+#error "MOVING_AVERAGE_N harus >= 1"
+#endif
+
+#if MOVING_AVERAGE_N > MOVING_AVERAGE_MAX_N
+#error "MOVING_AVERAGE_N melebihi kapasitas buffer"
+#endif
 
 // =====================================================
 // TIMEOUT
@@ -57,12 +90,16 @@ const unsigned long WAKTU_COBA_ULANG_MS   = 1000UL;
 // INTERVAL PENGUKURAN
 // =====================================================
 
+// Satu output setiap 500 ms.
+// Artinya sekitar 2 data per detik.
 const unsigned long INTERVAL_UKUR_MS = 500UL;
 
 // =====================================================
 // BATAS KESTABILAN
 // =====================================================
 
+// Spread digunakan untuk mengecek kestabilan
+// pada proses TARE dan KALIBRASI.
 const float BATAS_SPREAD_COUNTS = 1500.0f;
 
 // =====================================================
@@ -92,17 +129,100 @@ unsigned long waktuUkurTerakhir = 0;
 // VARIABEL TARE & KALIBRASI
 // =====================================================
 
-// C0 = ADC ketika kondisi tanpa beban
+// C0 = ADC ketika kondisi tanpa beban.
 float titikNol = 0.0f;
 
-// K = counts per gram
+// K = counts per gram.
 float faktorKalibrasi = 0.0f;
 
-// Massa yang DIMASUKKAN USER hanya saat kalibrasi
+// Massa aktual yang dimasukkan user saat kalibrasi.
 float massaKalibrasi = 0.0f;
 
 bool sudahTare = false;
 bool sudahKalibrasi = false;
+
+// =====================================================
+// MOVING AVERAGE BUFFER
+// =====================================================
+
+// Circular buffer untuk menyimpan data pengukuran.
+float movingBuffer[MOVING_AVERAGE_MAX_N] = {0.0f};
+
+// Posisi data yang akan diganti.
+byte movingIndex = 0;
+
+// Jumlah data yang sudah masuk.
+byte movingCount = 0;
+
+// Jumlah seluruh data di dalam buffer.
+//
+// Menggunakan running sum membuat perhitungan moving
+// average lebih efisien karena tidak perlu menjumlahkan
+// seluruh buffer dari awal setiap kali ada data baru.
+double movingSum = 0.0;
+
+// =====================================================
+// RESET MOVING AVERAGE
+// =====================================================
+
+void resetMovingAverage() {
+
+  // Kosongkan seluruh buffer.
+  for (byte i = 0; i < MOVING_AVERAGE_MAX_N; i++) {
+    movingBuffer[i] = 0.0f;
+  }
+
+  movingIndex = 0;
+  movingCount = 0;
+  movingSum = 0.0;
+}
+
+// =====================================================
+// HITUNG TRUE MOVING AVERAGE
+// =====================================================
+//
+// Rumus:
+//
+// y[k] = (x[k] + x[k-1] + ... + x[k-N+1]) / N
+//
+// Implementasi menggunakan circular buffer.
+//
+// Keuntungan:
+// - Tidak perlu menggeser array.
+// - Tidak perlu menjumlahkan N data setiap kali.
+// - Kompleksitas per data = O(1).
+//
+// =====================================================
+
+float hitungMovingAverage(float dataBaru) {
+
+  // Jika buffer sudah penuh, keluarkan data
+  // paling lama dari running sum.
+  if (movingCount == MOVING_AVERAGE_N) {
+    movingSum -= movingBuffer[movingIndex];
+  }
+
+  // Masukkan data baru ke posisi buffer.
+  movingBuffer[movingIndex] = dataBaru;
+
+  // Tambahkan data baru ke running sum.
+  movingSum += dataBaru;
+
+  // Geser index secara circular.
+  movingIndex++;
+
+  if (movingIndex >= MOVING_AVERAGE_N) {
+    movingIndex = 0;
+  }
+
+  // Jika buffer belum penuh, jumlah data bertambah.
+  if (movingCount < MOVING_AVERAGE_N) {
+    movingCount++;
+  }
+
+  // Hitung rata-rata dari data yang tersedia.
+  return (float)(movingSum / movingCount);
+}
 
 // =====================================================
 // BUFFER INPUT SERIAL
@@ -258,9 +378,7 @@ void tampilKalibrasiOK() {
     2
   );
 
-  display.print(
-    F(" c/g")
-  );
+  display.print(F(" c/g"));
 
   display.setCursor(0, 40);
   display.print(F("Mode ukur"));
@@ -337,6 +455,15 @@ void tampilError() {
 // =====================================================
 // BACA RATA-RATA RAW + SPREAD
 // =====================================================
+//
+// Fungsi ini tetap digunakan untuk:
+// - TARE
+// - KALIBRASI
+//
+// Tidak digunakan untuk pengukuran normal karena
+// pengukuran normal sekarang menggunakan true moving average.
+//
+// =====================================================
 
 bool bacaRataRata(
   byte jumlahSampel,
@@ -395,6 +522,39 @@ bool bacaRataRata(
       nilaiMaks -
       nilaiMin
     );
+
+  return true;
+}
+
+// =====================================================
+// BACA SATU SAMPEL RAW HX711
+// =====================================================
+//
+// Pada mode pengukuran normal, kita sengaja membaca
+// satu sampel saja.
+//
+// Setelah itu data diproses oleh moving average.
+//
+// Ini penting agar N benar-benar menjadi variabel
+// eksperimen.
+//
+// =====================================================
+
+bool bacaSatuSampel(
+  float &hasil
+) {
+
+  if (
+    !timbangan.wait_ready_timeout(
+      TIMEOUT_DATA_MS
+    )
+  ) {
+
+    return false;
+  }
+
+  hasil =
+    (float)timbangan.read();
 
   return true;
 }
@@ -666,6 +826,14 @@ void pindah(
         F("Konversi ADC -> gram aktif.")
       );
 
+      Serial.print(
+        F("Moving Average N = ")
+      );
+
+      Serial.println(
+        MOVING_AVERAGE_N
+      );
+
       Serial.println(
         F("================================")
       );
@@ -771,6 +939,9 @@ void setup() {
     HX711_DOUT,
     HX711_SCK
   );
+
+  // Pastikan buffer moving average dalam keadaan kosong.
+  resetMovingAverage();
 
   // ===================================================
   // MULAI
@@ -957,13 +1128,12 @@ void loop() {
 
     case ST_TUNGGU_KALIBRASI:
 
-      // ------------------------------------------------
-      // User mengetik massa aktual, contoh:
+      // User mengetik massa aktual.
       //
+      // Contoh:
       // 100
       //
-      // Tidak ada nilai massa hardcoded.
-      // ------------------------------------------------
+      // Tidak ada massa hardcoded.
 
       if (
         bacaMassaSerial()
@@ -1136,7 +1306,7 @@ void loop() {
       }
 
       // -----------------------------------------------
-      // Spread hanya warning
+      // Spread hanya warning.
       //
       // Tidak langsung menggagalkan kalibrasi.
       // -----------------------------------------------
@@ -1263,6 +1433,19 @@ void loop() {
           F("Sistem masuk mode pengukuran.")
         );
 
+        // -----------------------------------------------
+        // RESET MOVING AVERAGE
+        // -----------------------------------------------
+        //
+        // Buffer harus kosong ketika eksperimen baru dimulai
+        // agar data dari kondisi sebelumnya tidak ikut
+        // mempengaruhi hasil.
+        //
+        resetMovingAverage();
+
+        waktuUkurTerakhir =
+          millis();
+
         pindah(
           ST_UKUR
         );
@@ -1313,14 +1496,34 @@ void loop() {
         millis();
 
       // -----------------------------------------------
-      // Baca ADC
+      // BACA SATU SAMPEL RAW HX711
+      // -----------------------------------------------
+      //
+      // PENTING:
+      //
+      // Di sini hanya satu pembacaan.
+      //
+      // Kita sengaja TIDAK menggunakan:
+      //
+      // bacaRataRata(SAMPEL_UKUR, ...)
+      //
+      // karena averaging pengukuran dilakukan oleh
+      // moving average N.
+      //
+      // Dengan demikian:
+      //
+      // N = 1  -> satu data terakhir
+      // N = 10 -> 10 data terakhir
+      // N = 50 -> 50 data terakhir
+      //
+      // menjadi perbandingan yang jelas.
       // -----------------------------------------------
 
+      float rawCounts = 0.0f;
+
       if (
-        !bacaRataRata(
-          SAMPEL_UKUR,
-          rata,
-          sebaran
+        !bacaSatuSampel(
+          rawCounts
         )
       ) {
 
@@ -1331,57 +1534,78 @@ void loop() {
 
       // -----------------------------------------------
       // KONVERSI ADC -> GRAM
+      // -----------------------------------------------
       //
-      // massa = (ADC - C0) / K
+      // Rumus:
       //
-      // Tidak ada massa acuan di sini.
-      // Beban boleh berapa pun.
+      // massaRaw = (ADC - C0) / K
+      //
+      // C0 = titik nol
+      // K  = faktor kalibrasi
       // -----------------------------------------------
 
-      float massaGram =
+      float massaRaw =
         (
-          rata -
+          rawCounts -
           titikNol
         ) /
         faktorKalibrasi;
+
+      // -----------------------------------------------
+      // MOVING AVERAGE
+      // -----------------------------------------------
+      //
+      // Data massa mentah dimasukkan ke buffer.
+      //
+      // Hasil:
+      //
+      // massaGram = rata-rata N data terakhir
+      // -----------------------------------------------
+
+      float massaGram =
+        hitungMovingAverage(
+          massaRaw
+        );
 
       // -----------------------------------------------
       // SERIAL MONITOR
       // -----------------------------------------------
 
       Serial.print(
-        F("ADC = ")
+        F("Raw = ")
       );
 
       Serial.print(
-        rata,
-        1
+        massaRaw,
+        2
       );
 
       Serial.print(
-        F(" counts | Massa = ")
+        F(" g | MA(N=")
+      );
+
+      Serial.print(
+        MOVING_AVERAGE_N
+      );
+
+      Serial.print(
+        F(") = ")
       );
 
       Serial.print(
         massaGram,
-        1
-      );
-
-      Serial.print(
-        F(" g | Spread = ")
-      );
-
-      Serial.print(
-        sebaran,
-        0
+        2
       );
 
       Serial.println(
-        F(" counts")
+        F(" g")
       );
 
       // -----------------------------------------------
       // OLED
+      // -----------------------------------------------
+      //
+      // OLED menampilkan hasil setelah moving average.
       // -----------------------------------------------
 
       tampilMassa(
@@ -1434,6 +1658,10 @@ void loop() {
 
           massaKalibrasi =
             0.0f;
+
+          // Bersihkan moving average ketika
+          // sistem melakukan recovery.
+          resetMovingAverage();
 
           inputSerial =
             "";

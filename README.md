@@ -1,6 +1,6 @@
 # HX711 Load Cell Data Analysis
 
-## Wiring Preview
+## Preview Loadcell HX711
 
 <p align="center">
   <img src="docs/esp8266-wiring-loadcell-5v.png" alt="Wiring Preview" width="100%">
@@ -8,18 +8,15 @@
 
 ## Overview
 
-Project ini memisahkan tiga tahap pengolahan data load cell:
+Project ini merupakan sistem akuisisi dan analisis data load cell berbasis ESP8266 dan HX711. Project mencakup proses pembacaan sensor, perekaman data, pengolahan dataset eksperimen, serta karakterisasi performa hasil pengukuran.
 
-1. **Data acquisition** — ESP8266 membaca HX711; `tools/record_serial.py`
-   menunggu kalibrasi ESP lalu merekam pembacaan RAW dan massa dari Serial.
-2. **Experiment dataset** — dataset dipilih dan diberi label berdasarkan
-   kondisi eksperimen yang benar-benar dilakukan.
-3. **Advanced analysis** — `analysis/analyze_experiment.py` mengolah dataset
-   eksperimen dalam format berat gram dan menyimpan statistik serta grafik.
+Pengolahan data dibagi menjadi tiga tahap utama:
 
-`tools/analyze_data.py` menyediakan inspeksi dan statistik dasar. Tidak ada
-klasifikasi otomatis berdasarkan nilai RAW, dan project ini tidak menggunakan
-machine learning.
+1. **Data acquisition** — ESP8266 membaca HX711. `tools/record_serial.py` merekam pembacaan RAW dan massa dari Serial setelah proses kalibrasi pada firmware selesai.
+2. **Experiment dataset** — dataset dipilih dan diberi label berdasarkan kondisi eksperimen yang benar-benar dilakukan.
+3. **Advanced analysis** — `analysis/analyze_experiment.py` mengolah dataset eksperimen dalam satuan gram dan menghasilkan statistik, evaluasi error, kalibrasi, serta visualisasi.
+
+`tools/analyze_data.py` digunakan untuk inspeksi dan statistik dasar. Project ini tidak menggunakan klasifikasi otomatis berdasarkan nilai RAW dan tidak menggunakan machine learning.
 
 ## Hardware
 
@@ -28,178 +25,405 @@ Firmware dalam repository menggunakan:
 - ESP8266 NodeMCU
 - HX711
 - Load cell / beam load cell
-- OLED berbasis SSD1306, ukuran 128 × 64
+- OLED berbasis SSD1306 128 × 64
 
-Pin yang ditentukan di firmware: HX711 DOUT pada D6 dan SCK pada D5; OLED SDA
-pada D2 dan SCL pada D1. Firmware memakai alamat OLED `0x3C`. Hubungkan load
-cell ke terminal HX711 sesuai dokumentasi komponen; warna kabel dapat berbeda
-antar load cell.
+Pin yang digunakan pada firmware:
+
+- HX711 DOUT → D6
+- HX711 SCK → D5
+- OLED SDA → D2
+- OLED SCL → D1
+- OLED address → `0x3C`
+
+Hubungkan load cell ke terminal HX711 sesuai dokumentasi komponen. Warna kabel load cell dapat berbeda antar perangkat, sehingga identifikasi kabel harus mengikuti spesifikasi load cell yang digunakan.
 
 ## Firmware
 
-Firmware membaca HX711 dan mengirim pembacaan lewat Serial pada 115200 baud.
-Setelah kalibrasi berhasil, firmware mencetak marker `[CALIBRATION_DONE]`,
-lalu mengeluarkan pengukuran dalam bentuk:
+Firmware membaca data dari HX711 dan mengirimkan hasil pengukuran melalui Serial dengan baud rate 115200.
+
+Setelah proses kalibrasi berhasil, firmware mencetak marker:
+
+```text
+[CALIBRATION_DONE]
+```
+
+Setelah marker tersebut muncul, firmware mengirimkan hasil pengukuran dalam format:
 
 ```text
 ADC = -1300.5 counts | Massa = 25.4 g
 ```
 
-Recorder mengabaikan semua pesan sebelum marker dan hanya menyimpan baris
-pengukuran. Python tidak melakukan kalibrasi atau menghitung ulang massa.
+Recorder akan mengabaikan pesan sebelum marker kalibrasi dan hanya menyimpan baris pengukuran yang valid.
+
+Proses konversi pembacaan RAW menjadi massa dilakukan oleh firmware. Python tidak melakukan kalibrasi ulang terhadap nilai massa yang berasal dari firmware pada tahap akuisisi.
 
 ## Python Tools
 
-Dependency Python tercantum di [tools/requirements.txt](tools/requirements.txt).
-Panduan lebih rinci tersedia di [tools/README.md](tools/README.md).
+Dependency Python tersedia pada:
+
+```text
+tools/requirements.txt
+```
+
+Panduan penggunaan tools tersedia pada:
+
+```text
+tools/README.md
+```
 
 ### `tools/record_serial.py`
 
-Membuka port Serial, meneruskan perintah `z`/`c` yang diketik pada terminal,
-menunggu marker kalibrasi, lalu menambahkan pengukuran ke CSV secara realtime
-dengan timestamp UTC dari komputer. Output default adalah `data/raw_data.csv`.
-Recorder tidak menambahkan label beban atau mengubah RAW menjadi berat; massa
-pada CSV berasal dari firmware.
+Script ini digunakan untuk merekam data dari Serial secara realtime.
+
+Fungsi utama:
+
+- Membuka koneksi Serial.
+- Meneruskan perintah `z` dan `c` dari terminal.
+- Menunggu marker `[CALIBRATION_DONE]`.
+- Merekam pembacaan setelah kalibrasi selesai.
+- Menyimpan timestamp dari komputer.
+- Menyimpan nilai RAW dan massa hasil pembacaan firmware ke CSV.
+
+Recorder tidak memberikan label beban secara otomatis dan tidak mengubah nilai RAW menjadi massa.
 
 ### `tools/analyze_data.py`
 
-Memeriksa CSV dan satu kolom numerik: jumlah baris, pembacaan valid, nilai
-kosong/tidak valid, mean, minimum, maksimum, dan standar deviasi sampel.
-Ringkasan dicetak ke terminal; script ini tidak membuat file hasil atau
-membandingkan data dengan beban referensi. Kolom default mendukung `raw` dari
-format terbaru, `raw_value` dan `weight_g` dari file lama.
+Script ini digunakan untuk inspeksi dan statistik dasar dataset.
+
+Analisis meliputi:
+
+- jumlah data;
+- jumlah data valid;
+- nilai kosong atau tidak valid;
+- mean;
+- minimum;
+- maksimum;
+- standar deviasi.
+
+Ringkasan ditampilkan pada terminal dan tidak digunakan untuk menghasilkan evaluasi error terhadap massa referensi.
+
+Kolom yang didukung mencakup format terbaru seperti `raw`, serta format lama seperti `raw_value` dan `weight_g`.
 
 ## Experiment Dataset
 
-Dataset analisis ditempatkan secara sadar oleh pengguna di
-`analysis/data/beban_1`, `beban_2`, dan `beban_3`. Nama ini hanya membedakan
-wadah dataset dan tidak menyatakan massa referensi. Setiap folder berisi
-`load_cell_data.csv` dengan kolom `timestamp_ms`, `weight_g`, dan opsional
-`raw`. Nilai sensor asli tetap tersimpan. Jika folder bernama netral belum
-tersedia, skrip memakai input lama `analysis/data/1kg`, `2kg`, dan `3kg`
-sebagai sumber urutan `beban_1`, `beban_2`, dan `beban_3`; nama lama hanya
-jalur kompatibilitas dan tidak ditafsirkan sebagai massa.
+Dataset eksperimen digunakan sebagai input untuk analisis lanjutan.
+
+Pada tahap analisis sebelumnya, data pengukuran digunakan untuk lima beban referensi:
+
+- 100 g
+- 200 g
+- 300 g
+- 400 g
+- 500 g
+
+Nilai pengukuran asli tetap dipertahankan sebagai data eksperimen. Massa referensi ditentukan berdasarkan kondisi beban yang benar-benar diberikan pada load cell, bukan berdasarkan perkiraan dari nilai sensor.
 
 ## Preprocessing and Analysis
 
-`analysis/clean_data.py` dan `analysis/analyze_experiment.py` menjalankan
-validasi, sorting timestamp, pembuangan timestamp duplikat, deteksi sesi
-berdasarkan gap waktu, rolling stability (mean, median, standard deviation,
-MAD, perubahan antar-sampel, dan perubahan rolling median), penapisan outlier robust opsional, lalu
-pemilihan steady-state yang memenuhi durasi minimum. Default session gap
-minimum 30 detik (atau 10 kali interval sampling median jika lebih besar),
-window 15 sampel, dan durasi steady-state minimum 10 detik. Parameter ini
-berdasarkan waktu/sinyal, bukan target massa. Kolom `weight_g` tidak diganti;
-hasil membawa flag per baris agar pilihan dapat ditinjau.
+Pipeline analisis melakukan beberapa tahapan pengolahan data:
 
-Analisis melaporkan mean, median, minimum, maksimum, range, standar deviasi,
-CV, interval sampling, serta jumlah data sebelum dan sesudah pemilihan.
-Tidak ada massa referensi yang ditebak dari nama dataset dan tidak ada MAE
-atau error absolut/relatif. Jika diperlukan, massa referensi harus diberikan
-secara eksplisit dari catatan/config eksperimen.
+1. Validasi struktur dataset.
+2. Pemeriksaan data numerik.
+3. Pemeriksaan data tidak valid.
+4. Deteksi outlier menggunakan metode IQR.
+5. Perhitungan statistik deskriptif.
+6. Analisis error terhadap massa referensi.
+7. Evaluasi precision.
+8. Evaluasi repeatability dalam kondisi pengukuran yang sama.
+9. Analisis kalibrasi dan linearitas.
+10. Koreksi hasil pengukuran secara offline.
+11. Visualisasi hasil.
+
+Pipeline utama:
+
+```text
+Raw Data
+   ↓
+Data Validation
+   ↓
+Outlier Screening
+   ↓
+Descriptive Statistics
+   ↓
+Error Analysis
+   ↓
+Precision
+   ↓
+Repeatability
+   ↓
+Calibration & Linearity
+   ↓
+Offline Correction
+   ↓
+Visualization
+```
+
+Data mentah tidak diubah secara langsung. Hasil pengolahan dan analisis disimpan sebagai file keluaran terpisah.
 
 ## Data Flow
 
 ```text
 ESP8266 + HX711
        ↓
-     Serial
+    Serial
        ↓
 tools/record_serial.py
        ↓
-Raw acquisition data (data/raw_data_v2.csv)
+Raw Acquisition Data
        ↓
-tools/analyze_data.py (inspeksi/statistik dasar opsional)
+tools/analyze_data.py
        ↓
-Dataset yang dipilih manual (beban_1 ... beban_3)
+Experiment Dataset
        ↓
-analysis/clean_data.py / analysis/analyze_experiment.py
+analysis/analyze_experiment.py
        ↓
-analysis/results/
+Performance Analysis
        ↓
-analysis/results/comparison/
+Results
 ```
 
-Pemilihan dan pelabelan dataset dilakukan secara eksplisit berdasarkan
-eksperimen, bukan inferensi dari nilai RAW.
+Pemilihan dan pelabelan dataset dilakukan berdasarkan kondisi eksperimen yang sebenarnya dilakukan. Nilai RAW sensor tidak digunakan untuk menebak massa referensi.
 
 ## Installation
 
-Jalankan dari root repository:
+Jalankan perintah berikut dari root repository:
 
 ```powershell
 python -m pip install -r tools\requirements.txt
 ```
 
-File requirements berisi `pyserial`, `pandas`, `numpy`, dan `matplotlib`.
+Dependency utama yang digunakan:
+
+- `pyserial`
+- `pandas`
+- `numpy`
+- `matplotlib`
 
 ## Usage
 
-### 1. Rekam Serial
+### 1. Rekam Data Serial
 
-Jalankan recorder sebelum memulai tare. Karena port serial hanya dapat dibuka
-oleh satu aplikasi, kirim `z` dan `c` dengan mengetikkannya pada terminal
-recorder (diikuti Enter), bukan melalui Arduino Serial Monitor:
+Jalankan recorder sebelum melakukan proses tare dan kalibrasi.
+
+Karena satu port Serial hanya dapat digunakan oleh satu aplikasi pada satu waktu, perintah `z` dan `c` dikirim melalui terminal recorder, bukan melalui Arduino Serial Monitor.
 
 ```powershell
 python tools\record_serial.py --port COM4
 ```
 
-`--port`, `--baudrate`, dan `--output` tersedia; nilai default masing-masing
-adalah `COM4`, `115200`, dan `data/raw_data.csv`. Recorder menunggu marker
-kalibrasi, lalu menyimpan setiap baris `ADC = ... counts | Massa = ... g`.
-Tekan `Ctrl+C` untuk berhenti.
+Parameter yang tersedia:
 
-### 2. Analisis dasar
+- `--port`
+- `--baudrate`
+- `--output`
+
+Nilai default:
+
+```text
+port     : COM4
+baudrate : 115200
+output   : data/raw_data.csv
+```
+
+Recorder akan menunggu marker:
+
+```text
+[CALIBRATION_DONE]
+```
+
+Setelah marker muncul, setiap baris pengukuran akan direkam secara otomatis.
+
+Tekan `Ctrl+C` untuk menghentikan proses perekaman.
+
+### 2. Analisis Dasar
+
+Untuk menjalankan inspeksi dasar:
 
 ```powershell
 python tools\analyze_data.py
+```
+
+Atau menentukan file input secara langsung:
+
+```powershell
 python tools\analyze_data.py --input data\raw_data.csv
 ```
 
-Argumen yang tersedia adalah `--input` dan `--value-column`. Analisis dasar
-mencetak statistik ke terminal. Dari prompt di folder `analysis`, panggil
-tool dengan path relatif berikut, misalnya untuk inspeksi data dataset:
+Kolom yang dianalisis dapat ditentukan menggunakan:
 
 ```powershell
-python ..\tools\analyze_data.py --input data\1kg\load_cell_data.csv --value-column weight_g
+--value-column
 ```
 
-### 3. Analisis eksperimen
+### 3. Analisis Eksperimen
 
-Setelah dataset tersedia di `analysis/data/beban_1`, `beban_2`, dan
-`beban_3`, jalankan:
+Pipeline analisis utama dijalankan dari root repository:
 
 ```powershell
-python analysis\analyze_experiment.py
+python -m analysis.analyze_experiment
 ```
 
-Preprocessing mandiri dapat dijalankan dengan
-`python analysis\clean_data.py`. Kedua skrip menerima
-`--session-gap-seconds`, `--window-size`, `--min-steady-seconds`, dan
-`--keep-outliers`. Skrip berhenti dengan error yang jelas bila input dataset
-tidak ditemukan atau kolom wajib tidak tersedia.
+Pipeline ini menghasilkan statistik, evaluasi error, precision, repeatability, kalibrasi, dan hasil koreksi.
 
-## Output
+Visualisasi dapat dibuat ulang secara mandiri dengan:
 
-Recorder menambahkan baris ke CSV pengukuran dengan format:
-
-```csv
-timestamp,raw,mass_g
-2026-11-30T15:52:44.226+00:00,-1300.5,25.4
+```powershell
+python -m analysis.visualization
 ```
 
-Timestamp adalah waktu UTC dari komputer. Data baru hanya direkam setelah
-`[CALIBRATION_DONE]` dan CSV yang sudah ada hanya dapat ditambahkan jika
-header-nya cocok. `analyze_data.py` tidak menyimpan output file.
+## Experimental Data
 
-Untuk setiap dataset, advanced analysis menghasilkan `processed_data.csv`,
-`cleaning_summary.csv`, `statistics.csv`, `session_summary.csv`,
-`selected_segments.csv`, dan enam plot diagnostik di
-`analysis/results/beban_<n>/plots/`: raw weight/time, mask steady-state,
-selected data/time, rolling standard deviation, histogram, dan boxplot.
-Perbandingan statistik tanpa massa referensi disimpan sebagai
-`analysis/results/comparison/load_comparison.csv` dan dua plot PNG.
+Eksperimen menggunakan lima massa referensi:
+
+| Massa Referensi |
+|---:|
+| 100 g |
+| 200 g |
+| 300 g |
+| 400 g |
+| 500 g |
+
+Data mentah tidak diubah selama proses analisis.
+
+Setiap hasil pengolahan disimpan sebagai file terpisah sehingga data eksperimen asli tetap dapat digunakan kembali untuk audit dan analisis lanjutan.
+
+## Analysis Results
+
+Hasil audit menunjukkan:
+
+- **141 data valid dari 141 data**
+- **0 data tidak valid**
+- **0 outlier berdasarkan IQR**
+- Precision CV berada pada rentang **0.159–0.486%**
+
+Hasil regresi linear:
+
+```text
+y = 0.870865x + 9.328387
+```
+
+dengan:
+
+```text
+Slope     = 0.870865
+Intercept = 9.328387 g
+R²        = 0.999960
+```
+
+Sebelum dilakukan koreksi kalibrasi, diperoleh:
+
+```text
+Bias              = -29.412 g
+MAE               = 29.412 g
+RMSE              = 34.630 g
+Mean Error        = 8.644%
+Maximum Error     = 11.200%
+```
+
+Hasil tersebut menunjukkan adanya kecenderungan sistematis hasil pengukuran berada di bawah massa referensi, sementara hubungan antara massa referensi dan hasil pengukuran tetap menunjukkan linearitas yang sangat tinggi.
+
+## Calibration
+
+Model kalibrasi yang diperoleh dari regresi linear adalah:
+
+```text
+y = 0.870865x + 9.328387
+```
+
+Dengan:
+
+- `x` = massa referensi
+- `y` = hasil pengukuran
+
+Persamaan koreksi offline:
+
+```text
+x_corrected = (y - 9.328387) / 0.870865
+```
+
+Setelah koreksi diterapkan pada data yang digunakan untuk membentuk model kalibrasi, diperoleh:
+
+```text
+MAE       = 0.752 g
+RMSE      = 0.893 g
+Max Error = 0.399%
+```
+
+Hasil tersebut menunjukkan bahwa model koreksi dapat mengurangi systematic error pada dataset kalibrasi.
+
+Namun, hasil setelah koreksi **belum merupakan validasi independen** karena model regresi dibentuk dan dievaluasi menggunakan data yang sama.
+
+Oleh karena itu, nilai tersebut tidak digunakan sebagai klaim performa final alat.
+
+## Visualization
+
+Hasil visualisasi tersedia pada:
+
+```text
+results/figures/
+```
+
+### 1. Hubungan Massa Referensi dan Hasil Pengukuran
+
+File:
+
+```text
+measurement_vs_reference.png
+```
+
+![Hubungan Massa Referensi dan Hasil Pengukuran](results/figures/measurement_vs_reference.png)
+
+Grafik ini menunjukkan hubungan antara massa referensi dan hasil pengukuran load cell, termasuk garis ideal `y = x`.
+
+### 2. Error Pengukuran terhadap Massa Referensi
+
+File:
+
+```text
+measurement_error.png
+```
+
+![Error Pengukuran terhadap Massa Referensi](results/figures/measurement_error.png)
+
+Grafik ini menunjukkan besarnya error pengukuran pada setiap massa referensi.
+
+### 3. Perbandingan Hasil Sebelum dan Sesudah Kalibrasi
+
+File:
+
+```text
+calibration_comparison.png
+```
+
+![Perbandingan Hasil Pengukuran Sebelum dan Sesudah Kalibrasi](results/figures/calibration_comparison.png)
+
+Grafik ini membandingkan hasil pengukuran sebelum dan sesudah penerapan koreksi kalibrasi secara offline.
+
+## Analysis Usage
+
+Jalankan pipeline analisis dari root repository:
+
+```powershell
+python -m analysis.analyze_experiment
+```
+
+Visualisasi yang sudah tersimpan juga dapat dibuat ulang secara mandiri:
+
+```powershell
+python -m analysis.visualization
+```
+
+Pipeline menulis ringkasan audit, accuracy, hasil kalibrasi, dan perbandingan ke:
+
+```text
+results/tables/
+```
+
+Sedangkan grafik disimpan pada:
+
+```text
+results/figures/
+```
 
 ## Project Structure
 
@@ -220,169 +444,95 @@ Perbandingan statistik tanpa massa referensi disimpan sebagai
 ├── data/
 │   ├── .gitkeep
 │   ├── load_cell_data.csv
-│   └── raw_data_v2.csv          # dibuat saat recording
+│   └── raw_data_v2.csv
 └── analysis/
+    ├── __init__.py
+    ├── accuracy.py
     ├── analyze_experiment.py
-    ├── clean_data.py
+    ├── calibration.py
+    ├── config.py
+    ├── precision.py
+    ├── preprocessing.py
+    ├── repeatability.py
+    ├── statistics.py
+    ├── visualization.py
     ├── data/
-    │   ├── beban_1/
-    │   ├── beban_2/
-    │   └── beban_3/
     └── results/
-        ├── beban_1/
-        ├── beban_2/
-        ├── beban_3/
-        └── comparison/
+        ├── figures/
+        └── tables/
 ```
 
-`raw_data.csv` dan file hasil eksperimen/analisis dibuat atau diisi saat
-digunakan; folder dataset bukan tujuan otomatis recorder. Analisis menulis
-hanya di `analysis/results/beban_1`, `beban_2`, `beban_3`, dan
-`analysis/results/comparison`; file input tidak ditimpa.
+File hasil eksperimen dan analisis dibuat ketika pipeline dijalankan. File input tidak ditimpa selama proses analisis.
 
 ## Workflow Eksperimen
 
-1. Jalankan `tools/record_serial.py` sebelum tare dan kirim `z` lalu `c`
-   melalui terminal recorder.
-2. Setelah firmware mencetak `[CALIBRATION_DONE]`, pengukuran tersimpan
-   otomatis ke CSV.
-3. Jalankan inspeksi dasar untuk memeriksa pembacaan.
-4. Siapkan tiga dataset dalam folder `analysis/data/beban_1` sampai
-   `beban_3`, masing-masing dengan `load_cell_data.csv` dan kolom
-   `timestamp_ms`, `weight_g`, serta opsional `raw`. Nama folder hanya ID.
-5. Jalankan `analysis/analyze_experiment.py`, lalu periksa ringkasan sesi,
-   segmen terpilih, dan keenam plot diagnostik sebelum menafsirkan hasil.
+1. Hubungkan ESP8266, HX711, load cell, dan OLED sesuai wiring.
+2. Jalankan `tools/record_serial.py`.
+3. Lakukan proses tare dan kalibrasi melalui terminal recorder.
+4. Tunggu firmware mencetak `[CALIBRATION_DONE]`.
+5. Letakkan beban referensi pada load cell.
+6. Biarkan sistem melakukan pembacaan dan perekaman data.
+7. Ulangi pengukuran untuk setiap massa referensi.
+8. Jalankan analisis dasar untuk memeriksa dataset.
+9. Jalankan pipeline analisis eksperimen.
+10. Periksa tabel hasil dan grafik sebelum melakukan interpretasi.
 
-Kalibrasi massa tetap dilakukan firmware. CSV recorder berformat
-`timestamp_ms,raw,weight_g`; dataset analisis lanjutan tetap memerlukan
-`timestamp_ms,weight_g`. Detail alur dan batas tiap tahap ada di
-[docs/DATA_PIPELINE.md](docs/DATA_PIPELINE.md) dan
-[docs/EXPERIMENT_WORKFLOW.md](docs/EXPERIMENT_WORKFLOW.md).
+Kalibrasi awal dilakukan pada firmware. Analisis Python digunakan untuk mengevaluasi hasil pengukuran dan melakukan analisis kalibrasi secara offline.
 
-## Data Analysis
+## Results
 
-Selain membaca load cell, project ini menyediakan pipeline Python untuk
-karakterisasi dan analisis performa pengukuran HX711.
+Hasil analisis utama tersimpan dalam:
 
 ```text
-Raw Data
-→ Data Validation
-→ Outlier Screening
-→ Descriptive Statistics
-→ Error Analysis
-→ Precision
-→ Repeatability
-→ Calibration & Linearity
-→ Offline Correction
-→ Visualization
+results/tables/
 ```
 
-## Experimental Data
-
-Analisis menggunakan data pengukuran untuk lima beban referensi:
-
-- 100 g
-- 200 g
-- 300 g
-- 400 g
-- 500 g
-
-File input berada di `data/raw/`. Data mentah tidak diubah selama analisis;
-hasil audit dan koreksi disimpan sebagai file terpisah.
-
-## Analysis Results
-
-Ringkasan terbaru pada `results/tables/data_audit_summary.csv` mencatat
-148 data valid dari 148 data, tanpa data tidak valid dan tanpa outlier IQR.
-Precision CV berada pada rentang 0.159–0.486%.
-
-Regresi menghasilkan slope 0.870865, intercept 9.328387 g, dan R² 0.999960.
-Pada lima mean beban yang sama, hasil sebelum koreksi memiliki MAE 29.412 g,
-RMSE 34.630 g, dan maximum error 11.200%. Setelah koreksi offline, MAE
-menjadi 0.752 g, RMSE 0.893 g, dan maximum corrected error 0.399%.
-
-Hasil setelah koreksi dihitung pada data kalibrasi yang juga digunakan untuk
-membentuk model regresi. Karena itu, hasil tersebut belum merupakan validasi
-independen atau bukti performa final alat.
-
-## Calibration
-
-Model regresi yang digunakan:
+Contoh keluaran:
 
 ```text
-y = 0.870865x + 9.328387
+data_audit_summary.csv
+calibration_results.csv
+calibration_comparison.csv
 ```
 
-Persamaan koreksi offline:
+Visualisasi tersimpan dalam:
 
 ```text
-x_corrected = (y - 9.328387) / 0.870865
+results/figures/
 ```
 
-Model ini digunakan untuk mengurangi systematic error pada hasil pengukuran.
-Koreksi saat ini merupakan analisis offline dan belum diterapkan sebagai
-validasi firmware.
+Contoh keluaran:
 
-## Visualization
-
-Grafik tersimpan di `results/figures/`:
-
-1. `measurement_vs_reference.png` — Hubungan Massa Referensi dan Hasil
-   Pengukuran
-2. `measurement_error.png` — Error Pengukuran terhadap Massa Referensi
-3. `calibration_comparison.png` — Perbandingan Hasil Pengukuran Sebelum dan
-   Sesudah Kalibrasi
-
-![Hubungan Massa Referensi dan Hasil Pengukuran](results/figures/measurement_vs_reference.png)
-
-![Error Pengukuran terhadap Massa Referensi](results/figures/measurement_error.png)
-
-![Perbandingan Hasil Pengukuran Sebelum dan Sesudah Kalibrasi](results/figures/calibration_comparison.png)
-
-## Analysis Usage
-
-Jalankan pipeline analisis dari root repository:
-
-```powershell
-python -m analysis.analyze_experiment
+```text
+measurement_vs_reference.png
+measurement_error.png
+calibration_comparison.png
 ```
-
-Visualisasi yang sudah tersimpan juga dapat dibuat ulang secara mandiri:
-
-```powershell
-python -m analysis.visualization
-```
-
-Pipeline menulis ringkasan audit, accuracy, hasil kalibrasi, dan perbandingan
-ke `results/tables/`, serta grafik ke `results/figures/`.
 
 ## Next Step
 
-Tahap berikutnya adalah mengumpulkan pengukuran baru setelah kalibrasi
-diterapkan. Data post-calibration tersebut akan digunakan untuk mengevaluasi
-accuracy, precision, dan repeatability secara independen dari data yang
-digunakan untuk membentuk model kalibrasi.
+Tahap berikutnya adalah mengumpulkan pengukuran baru setelah kalibrasi diterapkan.
 
-## Group Members 7
+Data post-calibration tersebut akan digunakan untuk mengevaluasi **accuracy, precision, dan repeatability secara independen** dari data yang digunakan untuk membentuk model kalibrasi.
 
-| Name | NIM |
-|---|---|
-| Nur Faizah Fidaroaini | 23030224110 |
-| Pinky Vastya Audy Marcheilla  | 23030224123 |
-| Maura Aqila Salsabila   | 23030224004 |
-| Liliana Sastrawati | 23030224107 |
-| Galuh Kurnia Pratama | 23030224105 |
+Dengan demikian, hasil pengujian berikutnya dapat digunakan untuk menentukan apakah peningkatan performa yang terlihat pada koreksi offline juga dapat dipertahankan ketika sistem diuji menggunakan data baru.
 
-## Project Documentation
+## Anggota Kelompok
 
-This project is more than a technical implementation; it is also a record of our final collaboration as a group before graduation. Through this project, we worked together on hardware integration, data acquisition, calibration, experimentation, and performance analysis.
+| Nama | NIM | Kelas | Rumpun Bidang Keahlian |
+|---|---|---|---|
+| Nur Faizah Fidaroaini | 23030224110 | Fisika B_2023 | Instrumentasi |
+| Pinky Vastya Audy Marcheilla | 23030224123 | Fisika B_2023 | Instrumentasi |
+| Maura Aqila Salsabila | 23030224004 | Fisika B_2023 | Instrumentasi |
+| Liliana Sastrawati | 23030224107 | Fisika B_2023 | Instrumentasi |
+| Galuh Kurnia Pratama | 23030224105 | Fisika B_2023 | Instrumentasi |
 
-## A Final Note
+## Catatan Akhir
 
-> **Built with wires, numbers, late nights, and a lot of patience.**
->
-> What started as another project became one of the last things we built together before graduation. Every connection, measurement, error, correction, and line of code is part of the process we went through as a team.
->
-> **The project may be finished, but the memories of building it together will stay.**
->
-> *One last project. One more chapter. Built together before we graduate.*
+Proyek ini bukan hanya tentang rangkaian, data, kalibrasi, dan kode. Proyek ini juga menjadi salah satu catatan dari perjalanan kami sebagai satu kelompok, sekaligus salah satu karya terakhir yang kami selesaikan bersama sebelum melangkah menuju tahap berikutnya.
+
+Setiap kabel yang terhubung, data yang dikumpulkan, kesalahan yang ditemukan, hingga hasil yang akhirnya diperbaiki menjadi bagian dari proses yang kami lalui bersama.
+
+**Satu proyek terakhir sebelum lulus. Satu karya yang menjadi penanda bahwa kami pernah membangun, mencoba, gagal, memperbaiki, dan menyelesaikannya bersama.**
+
+> **Proyeknya selesai. Perjalanannya tidak.**
