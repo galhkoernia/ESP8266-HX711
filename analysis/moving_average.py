@@ -299,6 +299,77 @@ def _plot_mass_series(nominal_mass, frame, series_by_window):
     return path
 
 
+def _plot_filter_comparison(nominal_mass, frame, series_by_window):
+    time_seconds = frame["timestamp_seconds"] - frame["timestamp_seconds"].iloc[0]
+    raw_values = series_by_window[1]
+    figure, axes = plt.subplots(
+        4,
+        1,
+        figsize=(11, 12),
+        sharex=True,
+        sharey=True,
+    )
+
+    axes[0].plot(
+        time_seconds,
+        raw_values,
+        color="tab:blue",
+        linewidth=1.5,
+        label="Raw signal (N=1)",
+    )
+    axes[0].set_title("Raw Signal / N=1 (baseline)")
+    axes[0].legend()
+
+    for axis, window, title in (
+        (axes[1], 10, "Raw + Moving Average (N=10)"),
+        (axes[2], 50, "Raw + Moving Average (N=50)"),
+    ):
+        axis.plot(
+            time_seconds,
+            raw_values,
+            color="0.65",
+            linewidth=1,
+            alpha=0.75,
+            label="Raw signal (N=1)",
+        )
+        values = series_by_window[window]
+        valid = values.notna()
+        axis.plot(
+            time_seconds[valid],
+            values[valid],
+            linewidth=2,
+            label=f"Moving average (N={window})",
+        )
+        axis.set_title(title)
+        axis.legend()
+
+    for window in WINDOWS:
+        values = series_by_window[window]
+        valid = values.notna()
+        axes[3].plot(
+            time_seconds[valid],
+            values[valid],
+            linewidth=1.5 if window == 1 else 2,
+            label=f"N={window}",
+        )
+    axes[3].set_title("Direct Comparison: N=1, N=10, and N=50")
+    axes[3].legend(ncol=len(WINDOWS))
+
+    for axis in axes:
+        axis.set_ylabel("Mass (g)")
+        axis.grid(True, alpha=0.25)
+    axes[-1].set_xlabel("Time (s)")
+    figure.suptitle(
+        f"Moving Average Filter Comparison — {nominal_mass:g} g Dataset",
+        fontsize=15,
+    )
+    figure.tight_layout(rect=(0, 0, 1, 0.98))
+    path = FIGURES_DIR / "moving_average_filter_comparison.png"
+    figure.savefig(path, dpi=250, bbox_inches="tight")
+    plt.close(figure)
+    return path
+
+
 def _plot_combined_series(dataset_results):
     figure, axes = plt.subplots(
         len(dataset_results),
@@ -621,6 +692,8 @@ def run_analysis():
                 )
 
         _plot_mass_series(nominal_mass, frame, series_by_window)
+        if nominal_mass == 100:
+            _plot_filter_comparison(nominal_mass, frame, series_by_window)
 
     if not dataset_results:
         raise RuntimeError(f"Tidak ada dataset valid ditemukan di {RAW_DIR}.")
