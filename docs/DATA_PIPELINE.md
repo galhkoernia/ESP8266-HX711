@@ -139,7 +139,62 @@ Hanya output `beban_1`, `beban_2`, `beban_3`, dan `comparison` yang dibuat
 atau diperbarui. Input eksperimen tidak ditimpa. Hasil ditulis ulang pada
 lokasi output yang sama ketika analisis dijalankan kembali.
 
-## 8. Separation of Responsibilities
+## 8. Moving Average Analysis
+
+Analisis Moving Average merupakan tahap terpisah dari regresi dan koreksi
+kalibrasi. Jalankan dari root repository:
+
+```powershell
+python -m analysis.moving_average
+```
+
+Pipeline membaca `data/raw/100gram.csv` hingga `500gram.csv` tanpa mengubah
+file sumber. Untuk setiap dataset yang sama, pipeline membuat seri raw/N=1,
+MA10, dan MA50 dengan window trailing serta `min_periods=N`; output sebelum
+window penuh adalah NaN. Statistik evaluasi utama hanya memakai output valid
+setelah window penuh.
+
+Audit memeriksa kolom wajib, nilai massa/timestamp, jumlah baris, urutan dan
+timestamp duplikat, interval sampling, serta kecocokan nominal dengan nama
+file. Masalah dilaporkan sebagai warning; timestamp valid diurutkan dan
+duplikat tetap dipertahankan. Nilai massa yang tidak valid tidak dimasukkan
+ke perhitungan dan jumlahnya dilaporkan.
+
+`rms_noise_g` adalah RMS deviasi seri terhadap mean-nya, sedangkan bias, MAE,
+RMSE, dan error maksimum dihitung terhadap massa nominal. `std_g` memakai
+sample standard deviation (`ddof=1`); CV adalah `std_g / abs(mean_g) * 100`.
+Analisis ini tidak mengkalibrasi ulang `mass_g`.
+
+Karena setiap CSV merekam beban nominal yang relatif konstan tanpa transisi
+beban yang diketahui, measured response/settling time tidak dapat dihitung
+dari data tersebut. Laporan membedakan nilai itu dari theoretical moving
+average window duration (`N x interval sampling rata-rata`).
+`all_extended_labeled.csv`, bila tersedia di dalam `data/` dan memiliki kolom
+`source`, `nominal_g`, serta `mass_g`, digunakan hanya untuk tabel tambahan
+original/extended; hasil itu tidak menggantikan perbandingan utama.
+
+Output tambahan disimpan terpisah dari input:
+
+```text
+results/
+├── tables/
+│   ├── moving_average_summary.csv
+│   ├── moving_average_by_mass.csv
+│   ├── noise_comparison.csv
+│   ├── accuracy_comparison.csv
+│   ├── moving_average_data_audit.csv
+│   └── moving_average_window_comparison.csv
+├── figures/
+│   ├── mass_vs_time_<nominal>g.png
+│   ├── mass_vs_time_all_masses.png
+│   ├── noise_sd_vs_N.png
+│   ├── noise_rms_vs_N.png
+│   └── accuracy_vs_N.png
+└── reports/
+    └── moving_average_report.txt
+```
+
+## 9. Separation of Responsibilities
 
 | Component | Responsibility |
 |---|---|
@@ -149,4 +204,5 @@ lokasi output yang sama ketika analisis dijalankan kembali.
 | `analysis/data/beban_1` ... `beban_3` | Wadah dataset berurutan; nama tidak menyatakan massa. |
 | `analysis/clean_data.py` | Validasi, session detection, steady-state/outlier flags, processed data, dan diagnostik. |
 | `analysis/analyze_experiment.py` | Statistik sebelum/sesudah cleaning dan perbandingan tanpa massa referensi. |
+| `analysis/moving_average.py` | Perbandingan raw/N=1, MA10, dan MA50 terhadap noise, stabilitas, error referensi, dan batas analisis respons. |
 | `analysis/results/` | CSV statistik/terolah dan plot yang dihasilkan analisis lanjutan. |

@@ -1,0 +1,60 @@
+LAPORAN ANALISIS MOVING AVERAGE HX711
+================================================
+
+Dataset:
+- 100gram.csv: 100 baris, 100 mass_g valid, interval mean 0.4983 s
+- 200gram.csv: 100 baris, 100 mass_g valid, interval mean 0.4957 s
+- 300gram.csv: 100 baris, 100 mass_g valid, interval mean 0.5045 s
+- 400gram.csv: 100 baris, 100 mass_g valid, interval mean 0.5032 s
+- 500gram.csv: 100 baris, 100 mass_g valid, interval mean 0.4971 s
+- Massa nominal: 100 g, 200 g, 300 g, 400 g, 500 g
+- Interval sampling rata-rata antar dataset: 0.4998 s
+
+Metode:
+- Setiap N dihitung dari seri mass_g yang sama pada setiap CSV.
+- MA trailing: y[k] = mean(x[k-N+1:k+1]); min_periods=N.
+- Sampel sebelum window penuh menghasilkan NaN, bukan rata-rata parsial.
+- Statistik utama hanya menghitung output finite; n dapat berbeda antar N.
+- std_g adalah sample SD (ddof=1). rms_noise_g adalah RMS deviasi dari mean seri: sqrt(mean((x-mean(x))^2)).
+- CV_percent = std_g / abs(mean_g) * 100.
+- error_k = measured_k - nominal_g; bias adalah mean error, MAE mean absolute error, RMSE akar mean kuadrat error.
+- Outlier tidak dihapus dan mass_g tidak dikalibrasi ulang.
+
+Audit data:
+- 100 g: n=100, interval mean=0.4983 s, timestamp valid=100, duplikat=0
+- 200 g: n=100, interval mean=0.4957 s, timestamp valid=100, duplikat=0
+- 300 g: n=100, interval mean=0.5045 s, timestamp valid=100, duplikat=0
+- 400 g: n=100, interval mean=0.5032 s, timestamp valid=100, duplikat=0
+- 500 g: n=100, interval mean=0.4971 s, timestamp valid=100, duplikat=0
+
+Ringkasan utama per N (rata-rata lintas massa):
+- N=1: SD rata-rata=0.5804 g; RMS noise rata-rata=0.5775 g; range rata-rata=2.3600 g; MAE rata-rata=29.3988 g; RMSE rata-rata=29.4090 g.
+- N=10: SD rata-rata=0.4706 g; RMS noise rata-rata=0.4680 g; range rata-rata=1.6840 g; MAE rata-rata=29.3669 g; RMSE rata-rata=29.3731 g.
+- N=50: SD rata-rata=0.1943 g; RMS noise rata-rata=0.1924 g; range rata-rata=0.6248 g; MAE rata-rata=29.3289 g; RMSE rata-rata=29.3300 g.
+- RMS noise rata-rata N=10 dibanding N=1: turun 18.97%.
+- RMS noise rata-rata N=50 dibanding N=1: turun 66.69%.
+
+Pengaruh terhadap noise dan stabilitas:
+- RMS noise rata-rata terendah terdapat pada N=50 (0.1924 g); tertinggi pada N=1 (0.5775 g).
+- Perubahan SD dan range per massa dapat diperiksa pada noise_comparison.csv dan moving_average_by_mass.csv.
+
+Pengaruh terhadap error/akurasi:
+- MAE rata-rata terendah terdapat pada N=50 (29.3289 g); tertinggi pada N=1 (29.3988 g).
+- Smoothing tidak otomatis memperbaiki error terhadap nominal; bias, MAE, dan RMSE tiap massa dilaporkan terpisah.
+
+Respons dan settling:
+- Dataset berisi rekaman terpisah pada beban nominal yang relatif konstan dan tidak menyediakan transisi beban bertanda. Measured response time / settling time karena itu tidak dapat dihitung secara eksperimental dari dataset ini.
+- Perkiraan theoretical moving-average window duration menggunakan interval rata-rata 0.4998 s dan N x interval:
+  N=1: 0.500 s (theoretical window duration; bukan measured response time).
+  N=10: 4.998 s (theoretical window duration; bukan measured response time).
+  N=50: 24.988 s (theoretical window duration; bukan measured response time).
+- Jumlah output MA valid minimum lintas massa: MA10=91, MA50=51. Sebelum itu, MA output tidak didefinisikan (NaN); tabel window menyajikan statistik input raw awal secara terpisah dari output MA penuh.
+
+Kesimpulan berbasis angka:
+- N=50 memberi RMS noise rata-rata paling rendah pada massa-massa yang dianalisis (0.1924 g).
+- N=50 memberi MAE rata-rata terkecil terhadap nominal (29.3289 g); ini dapat berbeda dari N yang paling menekan noise.
+- Durasi window teoritis meningkat seiring N, tetapi data ini tidak mengukur response time akibat tidak ada uji step beban.
+
+Dataset extended: all_extended_labeled.csv tidak ditemukan; analisis tambahan dilewati.
+
+File utama: results/tables/moving_average_summary.csv, moving_average_by_mass.csv, noise_comparison.csv, accuracy_comparison.csv.
