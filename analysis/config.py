@@ -14,6 +14,7 @@ PROCESSED_DIR = PROJECT_DIR / "data" / "processed"
 RESULTS_DIR = PROJECT_DIR / "results"
 TABLES_DIR = RESULTS_DIR / "tables"
 FIGURES_DIR = RESULTS_DIR / "figures"
+REPORTS_DIR = RESULTS_DIR / "reports"
 
 
 # Beban referensi

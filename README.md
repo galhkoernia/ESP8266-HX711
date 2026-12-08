@@ -265,6 +265,18 @@ python -m analysis.analyze_experiment
 
 Pipeline ini menghasilkan statistik, evaluasi error, precision, repeatability, kalibrasi, dan hasil koreksi.
 
+Analisis Moving Average dijalankan sebagai tahap terpisah pada dataset asli yang sama:
+
+```powershell
+python -m analysis.moving_average
+```
+
+Pipeline ini membandingkan data raw/N=1, MA10, dan MA50 dengan warm-up
+`min_periods=N`, menghasilkan tabel/grafik/laporan di `results/`, dan tidak
+mengubah CSV input maupun melakukan kalibrasi ulang. Karena dataset berisi
+rekaman beban relatif konstan tanpa transisi beban, response time eksperimen
+tidak dihitung; laporan hanya mencantumkan durasi window teoritis.
+
 Visualisasi dapat dibuat ulang secara mandiri dengan:
 
 ```powershell
