@@ -198,6 +198,24 @@ Untuk 100 raw samples, N=1 menghasilkan 100 output, N=10 menghasilkan 91
 output valid, dan N=50 menghasilkan 51 output valid. Statistik moving average
 utama hanya memakai output valid setelah warm-up.
 
+### Visual explanation dan evaluasi kuantitatif
+
+`results/figures/moving_average_filter_comparison.png` menggunakan raw dataset
+100 g yang sama untuk memperlihatkan raw/N=1, raw bersama MA N=10 dan N=50,
+serta perbandingan ketiga keluaran. N=1 adalah baseline/raw, N=10 menunjukkan
+moderate smoothing, dan N=50 menunjukkan stronger smoothing. Kurva MA hanya
+ditampilkan ketika full window sudah tersedia, sehingga panjang kurva validnya
+berbeda sesuai N.
+
+Figure ini adalah visual explanation efek window, bukan klaim bahwa N yang
+lebih besar selalu lebih baik. Trade-off-nya: N semakin besar → smoothing
+semakin kuat → noise berkurang → respons terhadap perubahan sinyal menjadi
+lebih lambat. Dataset beban relatif konstan ini tidak menunjukkan load
+transition yang jelas, jadi response time empiris tidak diklaim dari figure.
+Evaluasi kuantitatif tetap menggunakan `noise_sd_vs_N.png`,
+`noise_rms_vs_N.png`, dan `accuracy_vs_N.png`; figure komparatif tidak
+menggantikan tabel atau analisis tersebut.
+
 ### Noise, calibration, dan accuracy
 
 Analisis membedakan empat hal:
@@ -249,7 +267,8 @@ results/
 │   ├── mass_vs_time_all_masses.png
 │   ├── noise_sd_vs_N.png
 │   ├── noise_rms_vs_N.png
-│   └── accuracy_vs_N.png
+│   ├── accuracy_vs_N.png
+│   └── moving_average_filter_comparison.png
 └── reports/
     └── moving_average_report.txt
 ```
