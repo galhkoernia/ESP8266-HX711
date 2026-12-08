@@ -148,11 +148,72 @@ kalibrasi. Jalankan dari root repository:
 python -m analysis.moving_average
 ```
 
-Pipeline membaca `data/raw/100gram.csv` hingga `500gram.csv` tanpa mengubah
-file sumber. Untuk setiap dataset yang sama, pipeline membuat seri raw/N=1,
-MA10, dan MA50 dengan window trailing serta `min_periods=N`; output sebelum
-window penuh adalah NaN. Statistik evaluasi utama hanya memakai output valid
-setelah window penuh.
+### Acquisition dan dataset yang digunakan
+
+Untuk setiap beban referensi, ESP8266 + HX711 melakukan **satu kali akuisisi
+raw data secara kontinu**. Sebagai contoh, beban 100 g menghasilkan 100 raw
+samples; proses yang sama dilakukan pada 200 g, 300 g, 400 g, dan 500 g.
+Pipeline membaca `data/raw/100gram.csv` hingga `500gram.csv` sebagai dataset
+per beban dan tidak mengubah file sumber.
+
+N=1, N=10, dan N=50 bukan tiga sesi pengambilan data yang berbeda. Pada setiap
+beban, seri input `mass_g` yang sama diproses menjadi tiga kondisi:
+
+```text
+Beban tetap
+    ↓
+HX711 + ESP8266
+    ↓
+Raw data acquisition
+    ↓
+Satu dataset raw
+    ├── N=1
+    ├── N=10
+    └── N=50
+    ↓
+Perbandingan noise / stability / accuracy
+```
+
+Menggunakan satu raw dataset menjaga kondisi eksperimen tetap sama, memberi
+perbandingan N yang fair, menghindari confounding akibat pengulangan pada
+kondisi berbeda, dan membuat efek panjang window moving average lebih langsung
+diamati. Implementasi menghitung ketiga seri dari nilai `mass_g` dalam
+dataset yang sama:
+
+$$
+y_k = \frac{1}{N}\sum_{i=0}^{N-1} x_{k-i}, \qquad i=0,\ldots,N-1
+$$
+
+`x` adalah pembacaan input dan `y` adalah output. N=1 adalah raw/baseline tanpa
+smoothing; N=10 dan N=50 menerapkan moving average dengan window size (N)
+sesuai jumlah sampel.
+
+### Full-window dan warm-up
+
+Perhitungan menggunakan window trailing dengan `min_periods=N` (full-window).
+Output sebelum window penuh adalah NaN, bukan rata-rata partial window.
+Dengan demikian, N=10 belum menghasilkan output valid sampai 10 sampel
+tersedia; N=50 belum menghasilkan output valid sampai 50 sampel tersedia.
+Untuk 100 raw samples, N=1 menghasilkan 100 output, N=10 menghasilkan 91
+output valid, dan N=50 menghasilkan 51 output valid. Statistik moving average
+utama hanya memakai output valid setelah warm-up.
+
+### Noise, calibration, dan accuracy
+
+Analisis membedakan empat hal:
+
+- **Data acquisition**: pengambilan raw data dari HX711 melalui ESP8266.
+- **Data processing**: penerapan moving average N=1/10/50 pada raw dataset
+  yang sama.
+- **Noise analysis**: evaluasi variasi/fluktuasi pembacaan pada beban tetap;
+  moving average dapat mengurangi noise atau meningkatkan stability.
+- **Calibration/accuracy analysis**: perbandingan hasil pengukuran dengan
+  massa referensi, termasuk systematic bias.
+
+Moving average bukan metode kalibrasi. Smoothing dapat mengurangi fluktuasi,
+tetapi systematic bias terhadap massa referensi tetap harus dinilai terpisah
+melalui calibration/accuracy analysis. Pipeline melaporkan bias, MAE, dan
+RMSE terhadap nominal tanpa mengkalibrasi ulang `mass_g`.
 
 Audit memeriksa kolom wajib, nilai massa/timestamp, jumlah baris, urutan dan
 timestamp duplikat, interval sampling, serta kecocokan nominal dengan nama
@@ -163,12 +224,11 @@ ke perhitungan dan jumlahnya dilaporkan.
 `rms_noise_g` adalah RMS deviasi seri terhadap mean-nya, sedangkan bias, MAE,
 RMSE, dan error maksimum dihitung terhadap massa nominal. `std_g` memakai
 sample standard deviation (`ddof=1`); CV adalah `std_g / abs(mean_g) * 100`.
-Analisis ini tidak mengkalibrasi ulang `mass_g`.
 
 Karena setiap CSV merekam beban nominal yang relatif konstan tanpa transisi
-beban yang diketahui, measured response/settling time tidak dapat dihitung
-dari data tersebut. Laporan membedakan nilai itu dari theoretical moving
-average window duration (`N x interval sampling rata-rata`).
+beban yang jelas, response time/settling time empiris tidak dapat dihitung dari
+data tersebut. Laporan hanya menyajikan theoretical moving average window
+duration (`N × sampling interval rata-rata`), bukan measured response time.
 `all_extended_labeled.csv`, bila tersedia di dalam `data/` dan memiliki kolom
 `source`, `nominal_g`, serta `mass_g`, digunakan hanya untuk tabel tambahan
 original/extended; hasil itu tidak menggantikan perbandingan utama.
