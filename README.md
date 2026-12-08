@@ -265,17 +265,68 @@ python -m analysis.analyze_experiment
 
 Pipeline ini menghasilkan statistik, evaluasi error, precision, repeatability, kalibrasi, dan hasil koreksi.
 
-Analisis Moving Average dijalankan sebagai tahap terpisah pada dataset asli yang sama:
+Analisis Moving Average dijalankan sebagai tahap **data processing** pada raw dataset eksperimen:
 
 ```powershell
 python -m analysis.moving_average
 ```
 
-Pipeline ini membandingkan data raw/N=1, MA10, dan MA50 dengan warm-up
-`min_periods=N`, menghasilkan tabel/grafik/laporan di `results/`, dan tidak
-mengubah CSV input maupun melakukan kalibrasi ulang. Karena dataset berisi
-rekaman beban relatif konstan tanpa transisi beban, response time eksperimen
-tidak dihitung; laporan hanya mencantumkan durasi window teoritis.
+Untuk setiap beban referensi, ESP8266 + HX711 melakukan **satu akuisisi raw
+data secara kontinu**. Contohnya, beban 100 g direkam sebagai 100 raw samples,
+demikian pula untuk 200 g, 300 g, 400 g, dan 500 g. Raw dataset yang sama
+kemudian digunakan untuk tiga kondisi pemrosesan; N=1, N=10, dan N=50 bukan
+tiga sesi pengambilan data yang berbeda.
+
+```text
+Beban tetap
+    ↓
+HX711 + ESP8266
+    ↓
+Raw data acquisition
+    ↓
+Satu dataset raw
+    ├── N=1  (raw/baseline, tanpa smoothing)
+    ├── N=10 (moving average)
+    └── N=50 (moving average)
+    ↓
+Perbandingan noise / stability / accuracy
+```
+
+`analysis/moving_average.py` menghitung moving average trailing dari seri
+`mass_g` yang sama untuk setiap dataset:
+
+$$
+y_k = \frac{1}{N}\sum_{i=0}^{N-1} x_{k-i}
+$$
+
+`x` adalah pembacaan input dan `y` adalah output hasil pemrosesan. N=1
+menghasilkan baseline tanpa smoothing. N=10 dan N=50 menggunakan window size
+(N) masing-masing 10 dan 50 sampel. Perbandingan ini mengisolasi pengaruh
+panjang window: kondisi eksperimen tetap sama, N dapat dibandingkan secara
+fair, dan pengulangan akuisisi pada kondisi berbeda tidak menjadi confounding.
+
+Pemrosesan menggunakan full-window (`min_periods=N`), tanpa mengisi awal seri
+dengan partial window. Karena itu, moving average N=10 belum menghasilkan
+output valid sampai tersedia 10 sampel, dan N=50 sampai tersedia 50 sampel.
+Dari 100 raw samples, jumlah output valid adalah 100 untuk N=1, 91 untuk N=10,
+dan 51 untuk N=50. Statistik MA hanya dihitung dari output valid setelah
+warm-up. Pipeline menghasilkan tabel/grafik/laporan di `results/` tanpa
+mengubah CSV sumber atau melakukan kalibrasi ulang.
+
+Interpretasi hasil membedakan:
+
+- **Noise analysis** — variasi/fluktuasi pada pembacaan saat beban tetap;
+  moving average dapat mengurangi noise dan meningkatkan stability.
+- **Calibration/accuracy analysis** — perbandingan hasil terhadap massa
+  referensi, termasuk systematic bias dan metrik error seperti MAE/RMSE.
+
+Moving average **bukan metode kalibrasi** dan tidak menghilangkan systematic
+bias secara otomatis. Bias terhadap massa referensi tetap dievaluasi terpisah
+dalam calibration/accuracy analysis. Dataset yang tersedia berisi kondisi
+beban relatif stabil tanpa transisi beban yang jelas, sehingga response time
+empiris tidak dihitung. Yang dapat dilaporkan hanya theoretical window
+duration berdasarkan window size (N) dan sampling interval; ini bukan measured
+response time.
 
 Visualisasi dapat dibuat ulang secara mandiri dengan:
 
