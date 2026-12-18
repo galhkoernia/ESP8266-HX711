@@ -592,7 +592,7 @@ Dengan demikian, hasil pengujian berikutnya dapat digunakan untuk menentukan apa
 
 ## Catatan Akhir
 
-Proyek ini bukan hanya tentang rangkaian, data, kalibrasi, dan kode. Proyek ini juga menjadi salah satu catatan dari perjalanan kami sebagai satu kelompok, sekaligus salah satu karya terakhir yang kami selesaikan bersama sebelum melangkah menuju tahap berikutnya.
+Proyek ini bukan hanya tentang rangkaian, data, kalibrasi, dan kode. Proyek ini juga menjadi salah satu catatan satu kelompok, sekaligus salah satu karya terakhir yang kami selesaikan bersama sebelum melangkah menuju tahap berikutnya.
 
 Setiap kabel yang terhubung, data yang dikumpulkan, kesalahan yang ditemukan, hingga hasil yang akhirnya diperbaiki menjadi bagian dari proses yang kami lalui bersama.
 
